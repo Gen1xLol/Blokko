@@ -98,10 +98,8 @@
   let optimizePage = $state("options");
   let optimizeError = $state("");
   let sidebarOpen = $state(false);
-  let sidebarCollapsed = $state(false);
   let sidebarPosition = $state({ x: 0, y: 0 });
   let sidebarDrag = null;
-  let sidebarDragMoved = false;
   let loading = $state(false);
   let importingUrl = $state(false);
   let projectUrl = $state("");
@@ -150,7 +148,6 @@
       rect,
       position: { ...sidebarPosition },
     };
-    sidebarDragMoved = false;
     event.currentTarget.setPointerCapture(event.pointerId);
   }
 
@@ -158,7 +155,6 @@
     if (!sidebarDrag || event.pointerId !== sidebarDrag.pointerId) return;
     const dx = event.clientX - sidebarDrag.startX;
     const dy = event.clientY - sidebarDrag.startY;
-    if (Math.abs(dx) + Math.abs(dy) > 3) sidebarDragMoved = true;
     const minX = sidebarDrag.position.x - sidebarDrag.rect.left;
     const maxX = sidebarDrag.position.x + window.innerWidth - sidebarDrag.rect.right;
     const minY = sidebarDrag.position.y - sidebarDrag.rect.top;
@@ -172,14 +168,6 @@
   function endSidebarDrag(event) {
     if (!sidebarDrag || event.pointerId !== sidebarDrag.pointerId) return;
     sidebarDrag = null;
-  }
-
-  function toggleSidebarCollapsed() {
-    if (sidebarDragMoved) {
-      sidebarDragMoved = false;
-      return;
-    }
-    sidebarCollapsed = !sidebarCollapsed;
   }
 
   const stats = $derived(
@@ -668,7 +656,6 @@
     optimizePage = "options";
     optimizeError = "";
     sidebarOpen = false;
-    sidebarCollapsed = false;
   }
 
   function plural(count, word) {
@@ -1131,7 +1118,6 @@
     closeOptimizeDialog();
     converting = true;
     sidebarOpen = true;
-    sidebarCollapsed = false;
     optimizeError = "";
     conversionProgress = 0;
     conversionItemProgress = null;
@@ -1194,7 +1180,6 @@
       converting = false;
       conversionStatus = "";
       conversionItemProgress = null;
-      sidebarCollapsed = false;
     }
   }
 
@@ -1564,15 +1549,16 @@
                               </md-select-option>
                             {/each}
                           </md-outlined-select>
-                          <label class="inline-check md-typescale-body-medium">
+                          <div class="inline-check md-typescale-body-medium">
                             <md-checkbox
                               touch-target="wrapper"
+                              aria-label="Smaller color data (can blur sharp edges)"
                               checked={options.jpgSubsample}
                               onchange={(event) =>
                                 setOption("jpgSubsample", event.currentTarget.checked)}
                             ></md-checkbox>
-                            Smaller color data (can blur sharp edges)
-                          </label>
+                            <span>Smaller color data (can blur sharp edges)</span>
+                          </div>
                         </div>
                       </md-list-item>
                     {/if}
@@ -1816,20 +1802,17 @@
   {#if sidebarOpen && project}
     <aside
       class="optimize-sidebar"
-      class:collapsed={sidebarCollapsed}
       aria-label="Project optimization"
       style={`--sidebar-x: ${sidebarPosition.x}px; --sidebar-y: ${sidebarPosition.y}px;`}
     >
       <button
         type="button"
         class="sheet-handle"
-        aria-label="Drag or toggle the optimization panel"
-        aria-expanded={!sidebarCollapsed}
+        aria-label="Drag to move the optimization window"
         onpointerdown={startSidebarDrag}
         onpointermove={moveSidebar}
         onpointerup={endSidebarDrag}
         onpointercancel={endSidebarDrag}
-        onclick={toggleSidebarCollapsed}
       ></button>
       <div class="sidebar-header">
         <div class="sidebar-icon"><md-icon>folder_zip</md-icon></div>

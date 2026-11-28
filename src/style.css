@@ -728,7 +728,7 @@ main > * {
   background: none;
   border: 0;
   border-radius: var(--md-sys-shape-corner-medium);
-  cursor: pointer;
+  cursor: grab;
   touch-action: none;
 }
 
@@ -831,10 +831,6 @@ main > * {
     max-height: calc(100dvh - 1rem - env(safe-area-inset-bottom, 0px));
     padding-inline: 0.75rem;
   }
-}
-
-.optimize-sidebar.collapsed .sidebar-extra {
-  display: none;
 }
 
 .change-options {
