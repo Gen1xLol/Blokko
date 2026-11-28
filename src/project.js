@@ -1,4 +1,6 @@
-export function getStageSize(data) {
+import { getBlockIdStats } from "./optimize.js";
+
+export function getStageDimensions(data) {
   let width = data.stageWidth ?? 480;
   let height = data.stageHeight ?? 360;
   const stage = data.targets?.find((target) => target.isStage);
@@ -23,6 +25,11 @@ export function getStageSize(data) {
     }
   }
 
+  return { width, height };
+}
+
+export function getStageSize(data) {
+  const { width, height } = getStageDimensions(data);
   return `${width} × ${height}`;
 }
 
@@ -97,6 +104,8 @@ export function inspectProject(data, file, archive) {
   const audioAssets = [];
   const imageAssets = [];
   const svgAssets = [];
+  const mp3Assets = [];
+  const oggAssets = [];
   data.targets.forEach((target, targetIndex) =>
     (target.sounds ?? []).forEach((sound, soundIndex) => {
       const format = (
@@ -104,10 +113,18 @@ export function inspectProject(data, file, archive) {
         sound.md5ext?.split(".").pop() ??
         ""
       ).toLowerCase();
-      if (format !== "wav") return;
+      if (format !== "wav" && format !== "mp3" && format !== "ogg") return;
       const filename = sound.md5ext || `${sound.assetId}.${format}`;
       const entry =
         archive?.file(filename) ?? archive?.file(`${sound.assetId}.${format}`);
+      if (format === "mp3" || format === "ogg") {
+        (format === "mp3" ? mp3Assets : oggAssets).push({
+          key: filename,
+          filename,
+          available: Boolean(entry),
+        });
+        return;
+      }
       audioAssets.push({
         key: filename,
         filename,
@@ -153,6 +170,27 @@ export function inspectProject(data, file, archive) {
   ];
   const assetsByKey = new Map(audioAssets.map((asset) => [asset.key, asset]));
   const uniqueAudioAssets = [...assetsByKey.values()];
+  const uniqueMp3Assets = [
+    ...new Map(mp3Assets.map((asset) => [asset.key, asset])).values(),
+  ];
+  const uniqueOggAssets = [
+    ...new Map(oggAssets.map((asset) => [asset.key, asset])).values(),
+  ];
+  const fontAssets = [
+    ...new Map(
+      (data.customFonts ?? [])
+        .filter(
+          (font) => font && !font.system && typeof font.md5ext === "string",
+        )
+        .map((font) => [
+          font.md5ext,
+          {
+            filename: font.md5ext,
+            available: Boolean(archive?.file(font.md5ext)),
+          },
+        ]),
+    ).values(),
+  ];
   return {
     name: file.name.replace(/\.(sb3|pmp)$/i, ""),
     filename: file.name,
@@ -198,7 +236,11 @@ export function inspectProject(data, file, archive) {
     fonts: data.customFonts?.length ?? 0,
     stageSize: getStageSize(data),
     audioAssets: uniqueAudioAssets,
+    mp3Assets: uniqueMp3Assets,
+    oggAssets: uniqueOggAssets,
     imageAssets: uniqueImageAssets,
     svgAssets,
+    fontAssets,
+    blockIdStats: getBlockIdStats(data),
   };
 }

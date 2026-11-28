@@ -13,12 +13,16 @@
     "@jsquash/oxipng": "^2.3.0",
     "@lucide/svelte": "^1.78.0",
     "@material/web": "^2.5.0",
+    "@wasm-audio-decoders/ogg-vorbis": "^0.1.20",
     "chart.js": "^4.6.2",
     "jszip": "^3.10.1",
     "lamejs": "^1.2.1",
     "m3-svelte": "^7.2.1",
+    "ogg-opus-decoder": "^1.7.5",
     "pmp-protobuf": "^1.9.0",
-    "svelte": "^5.0.0"
+    "svelte": "^5.0.0",
+    "svgo": "^4.1.0",
+    "woff2-encoder": "^2.0.0"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^5.0.0",

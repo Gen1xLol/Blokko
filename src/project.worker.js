@@ -1,6 +1,7 @@
 import JSZip from "jszip";
-import { inspectProject } from "./project.js";
+import { getStageDimensions, inspectProject } from "./project.js";
 import { getEmbeddedPngs, inspectPng } from "./images.js";
+import { findJunkEntries, findUnreferencedEntries } from "./optimize.js";
 
 let archive;
 
@@ -24,7 +25,8 @@ self.onmessage = async (event) => {
         (item) => !item.dir && item.name.toLowerCase().endsWith(".json"),
       );
     if (!entry) throw new Error("this archive does not contain a project.json file.");
-    const data = JSON.parse(await entry.async("text"));
+    const projectText = await entry.async("text");
+    const data = JSON.parse(projectText);
     if (!Array.isArray(data.targets) || !data.targets.length)
       throw new Error(
         "this file is not a valid TurboWarp or PenguinMod project.",
@@ -51,6 +53,8 @@ self.onmessage = async (event) => {
           const bytes = await archive.file(asset.filename).async("arraybuffer");
           const details = await inspectPng(bytes);
           asset.transparent = details.transparent;
+          asset.width = details.width;
+          asset.height = details.height;
         } catch {
           asset.transparent = true;
         }
@@ -101,9 +105,43 @@ self.onmessage = async (event) => {
       step(`Loading sprite images (${completed + 1} of ${total})...`);
     }
 
+    const stage = getStageDimensions(data);
+    const pngAssets = analyzed.imageAssets.filter(
+      (asset) => !asset.isEmbedded && asset.available,
+    );
+    const optimizable = {
+      blockIds:
+        analyzed.blockIdStats.count > 0 &&
+        analyzed.blockIdStats.averageLength > 6,
+      blockCount: analyzed.blockIdStats.count,
+      wavs: analyzed.audioAssets.filter((asset) => asset.available).length,
+      mp3s: analyzed.mp3Assets.filter((asset) => asset.available).length,
+      oggs: analyzed.oggAssets.filter((asset) => asset.available).length,
+      pngs: pngAssets.length,
+      embeddedImages: analyzed.imageAssets.filter(
+        (asset) => asset.isEmbedded && asset.available,
+      ).length,
+      opaquePngs: pngAssets.filter((asset) => asset.transparent === false)
+        .length,
+      oversizedPngs: pngAssets.filter(
+        (asset) =>
+          asset.width > stage.width * 2 || asset.height > stage.height * 2,
+      ).length,
+      svgs: svgAssets.filter((asset) => asset.available).length,
+      fonts: analyzed.fontAssets.filter(
+        (asset) => asset.available && /\.(ttf|otf)$/i.test(asset.filename),
+      ).length,
+      junk: findJunkEntries(archive).length,
+      unreferenced: findUnreferencedEntries(archive, projectText).length,
+    };
     const { archive: ignoredArchive, file: ignoredFile, ...project } = analyzed;
     progress(100, "Project ready");
-    self.postMessage({ type: "complete", id, project, spriteColors });
+    self.postMessage({
+      type: "complete",
+      id,
+      project: { ...project, optimizable },
+      spriteColors,
+    });
   } catch (error) {
     self.postMessage({
       type: "error",

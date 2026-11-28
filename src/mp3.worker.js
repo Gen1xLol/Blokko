@@ -4,17 +4,21 @@ self.onmessage = ({ data }) => {
     importScripts(data.scriptUrl);
     const lamejs = self.lamejs;
     if (!lamejs?.Mp3Encoder) throw new Error("couldn't load the MP3 encoder");
+    const channels = data.channels === 1 ? 1 : 2;
     const left = new Int16Array(data.left);
-    const right = new Int16Array(data.right);
-    const encoder = new lamejs.Mp3Encoder(2, 44100, data.bitrate);
+    const right = channels === 2 ? new Int16Array(data.right) : null;
+    const encoder = new lamejs.Mp3Encoder(channels, 44100, data.bitrate);
     const chunks = [];
     const batchSize = 1152;
     for (let offset = 0; offset < left.length; offset += batchSize) {
       const end = Math.min(offset + batchSize, left.length);
-      const chunk = encoder.encodeBuffer(
-        left.subarray(offset, end),
-        right.subarray(offset, end),
-      );
+      const chunk =
+        channels === 2
+          ? encoder.encodeBuffer(
+              left.subarray(offset, end),
+              right.subarray(offset, end),
+            )
+          : encoder.encodeBuffer(left.subarray(offset, end));
       if (chunk.length) chunks.push(new Uint8Array(chunk));
       if (offset % (batchSize * 64) === 0 || end === left.length)
         self.postMessage({ type: "progress", value: end / left.length });

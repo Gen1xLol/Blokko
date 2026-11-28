@@ -4,7 +4,7 @@ import oxipngWasmUrl from "@jsquash/oxipng/codec/pkg/squoosh_oxipng_bg.wasm?url"
 import encodeJpeg, { init as initJpeg } from "@jsquash/jpeg/encode";
 import jpegWasmUrl from "@jsquash/jpeg/codec/enc/mozjpeg_enc.wasm?url";
 
-const jpgQuality = 85;
+const defaultJpgQuality = 85;
 const minJpgSavings = 0.1;
 
 let oxipngReady;
@@ -18,6 +18,14 @@ async function ensureOxipng() {
 async function ensureJpeg() {
   if (!jpegReady) jpegReady = initJpeg(null, { locateFile: () => jpegWasmUrl });
   await jpegReady;
+}
+
+function toBase64(bytes) {
+  const view = new Uint8Array(bytes);
+  let binary = "";
+  for (let offset = 0; offset < view.length; offset += 0x8000)
+    binary += String.fromCharCode(...view.subarray(offset, offset + 0x8000));
+  return btoa(binary);
 }
 
 export function getEmbeddedPngs(svgText) {
@@ -46,105 +54,79 @@ export function replaceEmbeddedImage(svgText, imageIndex, mimeType, bytes) {
   const expression = /data:image\/(?:png|jpeg|jpg)\s*;\s*base64\s*,([^"'\s)>]+)/gi;
   return svgText.replace(expression, (uri) => {
     if (index++ !== imageIndex) return uri;
-    const binary = Array.from(new Uint8Array(bytes), (byte) =>
-      String.fromCharCode(byte),
-    ).join("");
-    const base64 = btoa(binary);
-    return `data:${mimeType};base64,${base64}`;
+    return `data:${mimeType};base64,${toBase64(bytes)}`;
   });
 }
 
-export async function inspectPng(bytes) {
-  const blob = new Blob([bytes], { type: "image/png" });
-  let image;
-  let url = "";
+async function rasterize(bytes) {
+  const image = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
   try {
-    if (typeof createImageBitmap === "function") {
-      image = await createImageBitmap(blob);
-    } else {
-      url = URL.createObjectURL(blob);
-      image = await new Promise((resolve, reject) => {
-        const element = new Image();
-        element.onload = () => resolve(element);
-        element.onerror = () => reject(new Error("couldn't read this PNG image"));
-        element.src = url;
-      });
-    }
-    const canvas =
-      typeof OffscreenCanvas === "function"
-        ? new OffscreenCanvas(image.width, image.height)
-        : Object.assign(document.createElement("canvas"), {
-            width: image.width,
-            height: image.height,
-          });
+    const canvas = new OffscreenCanvas(image.width, image.height);
     const context = canvas.getContext("2d", { willReadFrequently: true });
     context.drawImage(image, 0, 0);
-    const pixels = context.getImageData(0, 0, image.width, image.height).data;
-    let transparent = false;
-    for (let index = 3; index < pixels.length; index += 4) {
-      if (pixels[index] < 255) {
-        transparent = true;
-        break;
-      }
-    }
-    return { transparent, width: image.width, height: image.height };
+    return { context, width: image.width, height: image.height };
   } finally {
-    image?.close?.();
-    if (url) URL.revokeObjectURL(url);
+    image.close();
+  }
+}
+
+export async function inspectPng(bytes) {
+  const { context, width, height } = await rasterize(bytes);
+  const pixels = context.getImageData(0, 0, width, height).data;
+  let transparent = false;
+  for (let index = 3; index < pixels.length; index += 4) {
+    if (pixels[index] < 255) {
+      transparent = true;
+      break;
+    }
+  }
+  return { transparent, width, height };
+}
+
+export async function resizePng(bytes, width, height) {
+  const image = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+  try {
+    const canvas = new OffscreenCanvas(width, height);
+    const context = canvas.getContext("2d");
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = "high";
+    context.drawImage(image, 0, 0, width, height);
+    const blob = await canvas.convertToBlob({ type: "image/png" });
+    return await blob.arrayBuffer();
+  } finally {
+    image.close();
   }
 }
 
 export async function optimisePng(bytes) {
   await ensureOxipng();
-  const output = await optimise(bytes, { level: 3 });
+  const output = await optimise(bytes, { level: 3, optimiseAlpha: true });
   return output.byteLength < bytes.byteLength ? output : bytes;
 }
 
-export async function convertImage(bytes, wantsJpg) {
-  const png = await optimisePng(bytes);
-  if (!wantsJpg) return { format: "png", bytes: png, jpgRejected: false };
-  const jpg = await pngToJpg(bytes);
-  if (jpg.byteLength <= png.byteLength * (1 - minJpgSavings))
-    return { format: "jpg", bytes: jpg, jpgRejected: false };
-  return { format: "png", bytes: png, jpgRejected: true };
+export async function pngToJpg(
+  bytes,
+  { quality = defaultJpgQuality, subsample = false } = {},
+) {
+  const { context, width, height } = await rasterize(bytes);
+  const pixels = context.getImageData(0, 0, width, height);
+  await ensureJpeg();
+  return encodeJpeg(pixels, {
+    quality,
+    chroma_subsample: subsample ? 2 : 1,
+    auto_subsample: false,
+  });
 }
 
-export async function pngToJpg(bytes, quality = jpgQuality) {
-  const blob = new Blob([bytes], { type: "image/png" });
-  let image;
-  let url = "";
-  try {
-    if (typeof createImageBitmap === "function") {
-      image = await createImageBitmap(blob);
-    } else {
-      url = URL.createObjectURL(blob);
-      image = await new Promise((resolve, reject) => {
-        const element = new Image();
-        element.onload = () => resolve(element);
-        element.onerror = () => reject(new Error("couldn't read this PNG image"));
-        element.src = url;
-      });
-    }
-    const canvas =
-      typeof OffscreenCanvas === "function"
-        ? new OffscreenCanvas(image.width, image.height)
-        : Object.assign(document.createElement("canvas"), {
-            width: image.width,
-            height: image.height,
-          });
-    const context = canvas.getContext("2d", { willReadFrequently: true });
-    context.fillStyle = "#ffffff";
-    context.fillRect(0, 0, image.width, image.height);
-    context.drawImage(image, 0, 0);
-    const pixels = context.getImageData(0, 0, image.width, image.height);
-    await ensureJpeg();
-    return encodeJpeg(pixels, {
-      quality,
-      chroma_subsample: 1,
-      auto_subsample: false,
-    });
-  } finally {
-    image?.close?.();
-    if (url) URL.revokeObjectURL(url);
-  }
+export async function convertImage(
+  bytes,
+  { lossless = true, jpg = false, quality, subsample, transparent } = {},
+) {
+  const png = lossless ? await optimisePng(bytes) : bytes;
+  if (!jpg || transparent !== false)
+    return { format: "png", bytes: png, jpgRejected: false };
+  const converted = await pngToJpg(bytes, { quality, subsample });
+  if (converted.byteLength <= png.byteLength * (1 - minJpgSavings))
+    return { format: "jpg", bytes: converted, jpgRejected: false };
+  return { format: "png", bytes: png, jpgRejected: true };
 }

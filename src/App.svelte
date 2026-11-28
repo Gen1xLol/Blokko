@@ -24,7 +24,6 @@
   import "@material/web/progress/linear-progress.js";
   import "@material/web/select/outlined-select.js";
   import "@material/web/select/select-option.js";
-  import "@material/web/switch/switch.js";
   import "@material/web/tabs/primary-tab.js";
   import "@material/web/tabs/tabs.js";
   import "@material/web/textfield/outlined-text-field.js";
@@ -51,6 +50,38 @@
     "https://scratch.mit.edu/projects/...",
     "https://studio.penguinmod.com/#...",
   ];
+  const settingsStorageKey = "blokko-optimizer-settings";
+  const optionKeys = [
+    "blockIds",
+    "junk",
+    "unreferenced",
+    "maxCompression",
+    "mp3",
+    "ogg",
+    "mp3Tags",
+    "png",
+    "jpg",
+    "downscale",
+    "svg",
+    "fonts",
+  ];
+  const defaultOptions = {
+    blockIds: true,
+    junk: true,
+    unreferenced: false,
+    maxCompression: true,
+    mp3: false,
+    ogg: false,
+    bitrate: 128,
+    mp3Tags: true,
+    png: true,
+    jpg: false,
+    jpgQuality: 85,
+    jpgSubsample: false,
+    downscale: false,
+    svg: false,
+    fonts: false,
+  };
   let project = $state(null);
   const animatedStats = new Tween(
     { ...initialStats },
@@ -61,11 +92,16 @@
   let originalUrl = $state("");
   let packagedUrl = $state("");
   let packagedName = $state("");
-  let selectedAssets = $state([]);
-  let selectedImages = $state([]);
-  let imageFormats = $state({});
   let conversionResults = $state(null);
-  let bitrate = $state(192);
+  let options = $state({ ...defaultOptions });
+  let optimizeDialog = $state(null);
+  let optimizePage = $state("options");
+  let optimizeError = $state("");
+  let sidebarOpen = $state(false);
+  let sidebarCollapsed = $state(false);
+  let sidebarPosition = $state({ x: 0, y: 0 });
+  let sidebarDrag = null;
+  let sidebarDragMoved = false;
   let loading = $state(false);
   let importingUrl = $state(false);
   let projectUrl = $state("");
@@ -78,6 +114,7 @@
   let loadStatus = $state("");
   let converting = $state(false);
   let conversionProgress = $state(0);
+  let conversionItemProgress = $state(null);
   let conversionStatus = $state("");
   let error = $state("");
   let search = $state("");
@@ -101,6 +138,50 @@
   let activeLoadId = 0;
   let conversionWorker;
 
+  function startSidebarDrag(event) {
+    if (event.button !== 0) return;
+    const sidebar = event.currentTarget.closest(".optimize-sidebar");
+    if (!sidebar) return;
+    const rect = sidebar.getBoundingClientRect();
+    sidebarDrag = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      rect,
+      position: { ...sidebarPosition },
+    };
+    sidebarDragMoved = false;
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function moveSidebar(event) {
+    if (!sidebarDrag || event.pointerId !== sidebarDrag.pointerId) return;
+    const dx = event.clientX - sidebarDrag.startX;
+    const dy = event.clientY - sidebarDrag.startY;
+    if (Math.abs(dx) + Math.abs(dy) > 3) sidebarDragMoved = true;
+    const minX = sidebarDrag.position.x - sidebarDrag.rect.left;
+    const maxX = sidebarDrag.position.x + window.innerWidth - sidebarDrag.rect.right;
+    const minY = sidebarDrag.position.y - sidebarDrag.rect.top;
+    const maxY = sidebarDrag.position.y + window.innerHeight - sidebarDrag.rect.bottom;
+    sidebarPosition = {
+      x: Math.min(Math.max(sidebarDrag.position.x + dx, minX), maxX),
+      y: Math.min(Math.max(sidebarDrag.position.y + dy, minY), maxY),
+    };
+  }
+
+  function endSidebarDrag(event) {
+    if (!sidebarDrag || event.pointerId !== sidebarDrag.pointerId) return;
+    sidebarDrag = null;
+  }
+
+  function toggleSidebarCollapsed() {
+    if (sidebarDragMoved) {
+      sidebarDragMoved = false;
+      return;
+    }
+    sidebarCollapsed = !sidebarCollapsed;
+  }
+
   const stats = $derived(
     project
       ? [
@@ -114,7 +195,7 @@
             key: "scripts",
             label: "Scripts",
             value: project.scripts,
-            detail: getStatDetail("scripts", project.scripts),
+            detail: "top-level scripts",
           },
           {
             key: "sprites",
@@ -147,16 +228,141 @@
         .includes(search.trim().toLowerCase()),
     ),
   );
-  const visibleAudioAssets = $derived(project?.audioAssets ?? []);
-  const visibleImageAssets = $derived(project?.imageAssets ?? []);
-  const opaqueImageAssets = $derived(
-    visibleImageAssets.filter(
-      (asset) => asset.available && asset.transparent === false,
-    ),
+  const optimizable = $derived(project?.optimizable ?? {});
+  const availability = $derived(
+    computeAvailability(optimizable, Boolean(project?.hasArchive)),
   );
-  const opaqueImagesAreJpg = $derived(
-    opaqueImageAssets.length > 0 &&
-      opaqueImageAssets.every((asset) => imageFormats[asset.key] === "jpg"),
+  const bitrateOwner = $derived(
+    options.ogg && availability.ogg
+      ? "ogg"
+      : options.mp3 && availability.mp3
+        ? "mp3"
+        : "",
+  );
+  const optimizationGroups = $derived([
+    {
+      title: "Project data",
+      items: [
+        {
+          key: "blockIds",
+          label: "Shorten block IDs",
+          detail: availability.blockIds
+            ? `Rewrites the IDs of ${plural(optimizable.blockCount, "block")} to a few characters. Nothing changes in the editor.`
+            : "Block IDs are already short.",
+        },
+        {
+          key: "junk",
+          label: "Remove junk files",
+          detail: availability.junk
+            ? `Deletes ${plural(optimizable.junk, "leftover file")} from macOS and Windows, like __MACOSX folders.`
+            : "No junk files found.",
+        },
+        {
+          key: "unreferenced",
+          label: "Remove unused files",
+          detail: availability.unreferenced
+            ? `Deletes ${plural(optimizable.unreferenced, "file")} that nothing in the project points to, including extra files added by other tools.`
+            : "Every file is used by the project.",
+        },
+        {
+          key: "maxCompression",
+          label: "Compress the archive harder",
+          detail:
+            "Uses maximum ZIP compression and stores PNG, JPG and MP3 files as they are.",
+        },
+      ],
+    },
+    {
+      title: "Sounds",
+      items: [
+        {
+          key: "mp3",
+          label: "Convert WAV sounds to MP3",
+          lossy: true,
+          detail: availability.mp3
+            ? `Converts ${plural(optimizable.wavs, "WAV sound")}. Mono sounds are encoded as mono, and sounds that wouldn't get smaller stay as WAVs.`
+            : "No WAV sounds in this project.",
+        },
+        {
+          key: "ogg",
+          label: "Convert OGG sounds to MP3",
+          lossy: true,
+          detail: availability.ogg
+            ? `Converts ${plural(optimizable.oggs, "OGG sound")}. OGG is already compressed, so a sound only converts when the MP3 is at least 10% smaller.`
+            : "No OGG sounds in this project.",
+        },
+        {
+          key: "mp3Tags",
+          label: "Strip MP3 metadata",
+          detail: availability.mp3Tags
+            ? `Removes tags and cover art from ${plural(optimizable.mp3s, "MP3 sound")} without touching the audio.`
+            : "No MP3 sounds in this project.",
+        },
+      ],
+    },
+    {
+      title: "Images",
+      items: [
+        {
+          key: "png",
+          label: "Optimize PNGs",
+          detail: availability.png
+            ? `Re-encodes ${plural((optimizable.pngs ?? 0) + (optimizable.embeddedImages ?? 0), "PNG")}, including ones inside SVGs, with no quality loss.`
+            : "No PNG images in this project.",
+        },
+        {
+          key: "jpg",
+          label: "Convert opaque PNGs to JPG",
+          lossy: true,
+          detail: availability.jpg
+            ? "Converts images without transparency and keeps the PNG when JPG isn't at least 10% smaller."
+            : "No opaque PNG images in this project.",
+        },
+        {
+          key: "downscale",
+          label: "Downscale oversized images",
+          lossy: true,
+          detail: availability.downscale
+            ? `Shrinks ${plural(optimizable.oversizedPngs, "image")} larger than twice the stage size while keeping the same size on stage.`
+            : "No PNG is larger than twice the stage size.",
+        },
+        {
+          key: "svg",
+          label: "Optimize SVG costumes",
+          lossy: true,
+          detail: availability.svg
+            ? `Cleans up ${plural(optimizable.svgs, "SVG")} and rounds path numbers to three decimals.`
+            : "No SVG costumes in this project.",
+        },
+      ],
+    },
+    {
+      title: "Fonts",
+      items: [
+        {
+          key: "fonts",
+          label: "Convert fonts to WOFF2",
+          detail: availability.fonts
+            ? `Converts ${plural(optimizable.fonts, "TTF or OTF font")}.`
+            : "No TTF or OTF fonts in this project.",
+        },
+      ],
+    },
+  ]);
+  const availableOptionKeys = $derived(
+    optionKeys.filter((key) => availability[key]),
+  );
+  const selectedCount = $derived(
+    availableOptionKeys.filter((key) => options[key]).length,
+  );
+  const allSelected = $derived(
+    availableOptionKeys.length > 0 &&
+      availableOptionKeys.every((key) => options[key]),
+  );
+  const optimizeHeadline = $derived(
+    optimizePage === "done" && conversionResults
+      ? "Optimization complete"
+      : "Optimize project",
   );
   const chartData = $derived(getChartData());
   const chartTotal = $derived(
@@ -164,7 +370,8 @@
   );
   const compact = $derived(Boolean(project) && !loading);
   const chartOptions = ["Categories", "Sprites", "Media", "Extensions"];
-  const bitrateOptions = [128, 160, 192, 224, 256, 320];
+  const bitrateOptions = [64, 96, 128, 160, 192, 224, 256, 320];
+  const jpgQualityOptions = [70, 75, 80, 85, 90, 95];
   const chartColors = [
     "#4C97FF",
     "#9966FF",
@@ -383,18 +590,89 @@
     if (option && option !== activeChart) selectChart(option);
   }
 
-  function setAudioSelected(key, checked) {
-    clearConvertedDownload();
-    selectedAssets = checked
-      ? [...selectedAssets.filter((item) => item !== key), key]
-      : selectedAssets.filter((item) => item !== key);
+  function computeAvailability(info, hasArchive) {
+    return {
+      blockIds: Boolean(info?.blockIds),
+      junk: (info?.junk ?? 0) > 0,
+      unreferenced: (info?.unreferenced ?? 0) > 0,
+      maxCompression: Boolean(hasArchive),
+      mp3: (info?.wavs ?? 0) > 0,
+      ogg: (info?.oggs ?? 0) > 0,
+      mp3Tags: (info?.mp3s ?? 0) > 0,
+      png: (info?.pngs ?? 0) + (info?.embeddedImages ?? 0) > 0,
+      jpg: (info?.opaquePngs ?? 0) + (info?.embeddedImages ?? 0) > 0,
+      downscale: (info?.oversizedPngs ?? 0) > 0,
+      svg: (info?.svgs ?? 0) > 0,
+      fonts: (info?.fonts ?? 0) > 0,
+    };
   }
 
-  function setImageSelected(key, checked) {
+  function readSavedSettings() {
+    try {
+      const saved = JSON.parse(
+        localStorage.getItem(settingsStorageKey) ?? "null",
+      );
+      return saved && typeof saved === "object" && !Array.isArray(saved)
+        ? saved
+        : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function isLockedDefault(key, currentAvailability) {
+    return defaultOptions[key] === true && !currentAvailability[key];
+  }
+
+  function saveSettings() {
+    const saved = readSavedSettings();
+    for (const key of Object.keys(defaultOptions))
+      if (!isLockedDefault(key, availability)) saved[key] = options[key];
+    try {
+      localStorage.setItem(settingsStorageKey, JSON.stringify(saved));
+    } catch {
+      return;
+    }
+  }
+
+  function setOption(key, value) {
     clearConvertedDownload();
-    selectedImages = checked
-      ? [...selectedImages.filter((item) => item !== key), key]
-      : selectedImages.filter((item) => item !== key);
+    options[key] = value;
+    saveSettings();
+  }
+
+  function toggleAllOptions() {
+    clearConvertedDownload();
+    const select = !allSelected;
+    for (const key of availableOptionKeys) options[key] = select;
+    saveSettings();
+  }
+
+  function resetOptimizer(nextProject) {
+    const saved = readSavedSettings();
+    const nextAvailability = computeAvailability(
+      nextProject?.optimizable,
+      nextProject?.hasArchive,
+    );
+    const next = { ...defaultOptions };
+    for (const key of Object.keys(defaultOptions)) {
+      if (typeof saved[key] !== typeof defaultOptions[key]) continue;
+      if (isLockedDefault(key, nextAvailability)) continue;
+      next[key] = saved[key];
+    }
+    if (!bitrateOptions.includes(next.bitrate))
+      next.bitrate = defaultOptions.bitrate;
+    if (!jpgQualityOptions.includes(next.jpgQuality))
+      next.jpgQuality = defaultOptions.jpgQuality;
+    options = next;
+    optimizePage = "options";
+    optimizeError = "";
+    sidebarOpen = false;
+    sidebarCollapsed = false;
+  }
+
+  function plural(count, word) {
+    return `${formatNumber(count ?? 0)} ${word}${count === 1 ? "" : "s"}`;
   }
 
   function selectChart(option) {
@@ -557,6 +835,7 @@
   }
 
   function openUrlDialog() {
+    if (converting) return;
     error = "";
     void urlDialog?.show();
   }
@@ -666,7 +945,11 @@
       if (!response.ok) throw new Error(`couldn't download Scratch asset ${asset}`);
       archive.file(asset, await response.arrayBuffer());
     }));
-    const blob = await archive.generateAsync({ type: "blob" });
+    const blob = await archive.generateAsync({
+      type: "blob",
+      compression: "DEFLATE",
+      compressionOptions: { level: 6 },
+    });
     return new File([blob], `${makeSafeProjectName(metadata.title, projectId)}.sb3`, { type: "application/zip" });
   }
 
@@ -689,7 +972,13 @@
       return [{ id: asset.id, buffer: new Uint8Array(asset.buffer.data).buffer }];
     });
     const pmp = await protobufToPMP(new Uint8Array(protobuf), pmpAssets);
-    return new File([pmp], `${makeSafeProjectName(metadata.title, projectId)}.pmp`, { type: "application/zip" });
+    const pmpArchive = await JSZip.loadAsync(pmp);
+    const pmpBlob = await pmpArchive.generateAsync({
+      type: "blob",
+      compression: "DEFLATE",
+      compressionOptions: { level: 6 },
+    });
+    return new File([pmpBlob], `${makeSafeProjectName(metadata.title, projectId)}.pmp`, { type: "application/zip" });
   }
 
   function makeSafeProjectName(title, fallback) {
@@ -700,7 +989,7 @@
   }
 
   async function loadProject(file, sourcePlatform = "") {
-    if (!file) return;
+    if (!file || converting) return;
     const loadId = ++activeLoadId;
     cancelActiveLoad?.();
     projectWorker?.terminate();
@@ -744,9 +1033,7 @@
       if (originalUrl) URL.revokeObjectURL(originalUrl);
       clearConvertedDownload();
       originalUrl = URL.createObjectURL(file);
-      selectedAssets = [];
-      selectedImages = [];
-      imageFormats = {};
+      resetOptimizer(analyzed);
       spriteColors = result.spriteColors ?? {};
       animateStats(analyzed);
       project = analyzed;
@@ -804,66 +1091,55 @@
     conversionResults = null;
   }
 
-  function selectAllImages() {
-    clearConvertedDownload();
-    selectedImages =
-      selectedImages.length ===
-      visibleImageAssets.filter((asset) => asset.available).length
-        ? []
-        : visibleImageAssets
-            .filter((asset) => asset.available)
-            .map((asset) => asset.key);
+  function getActiveOptions() {
+    const active = {
+      bitrate: options.bitrate,
+      jpgQuality: options.jpgQuality,
+      jpgSubsample: options.jpgSubsample,
+    };
+    for (const key of optionKeys)
+      active[key] = Boolean(availability[key] && options[key]);
+    return active;
   }
 
-  function toggleOpaqueImagesFormat() {
-    if (!opaqueImageAssets.length) return;
-    clearConvertedDownload();
-    const useJpg = !opaqueImagesAreJpg;
-    const formats = { ...imageFormats };
-    for (const asset of opaqueImageAssets)
-      formats[asset.key] = useJpg ? "jpg" : "png";
-    imageFormats = formats;
+  function openOptimizeDialog() {
+    if (converting) return;
+    optimizeError = "";
+    optimizePage = conversionResults ? "done" : "options";
+    void optimizeDialog?.show();
   }
 
-  function selectAllAudio() {
-    clearConvertedDownload();
-    selectedAssets =
-      selectedAssets.length ===
-      visibleAudioAssets.filter((asset) => asset.available).length
-        ? []
-        : visibleAudioAssets
-            .filter((asset) => asset.available)
-            .map((asset) => asset.key);
+  function closeOptimizeDialog() {
+    void optimizeDialog?.close();
   }
 
-  async function convertSelectedAssets() {
-    if (
-      !project?.hasArchive ||
-      (!selectedAssets.length && !selectedImages.length) ||
-      converting
-    )
-      return;
+  function reviseOptions() {
+    sidebarOpen = false;
+    openOptimizeDialog();
+  }
+
+  function handleBeforeUnload(event) {
+    if (!converting) return;
+    event.preventDefault();
+    event.returnValue = "";
+  }
+
+  async function runOptimization() {
+    if (!project?.hasArchive || selectedCount === 0 || converting) return;
     const sourceProject = project;
+    clearConvertedDownload();
+    closeOptimizeDialog();
     converting = true;
-    error = "";
+    sidebarOpen = true;
+    sidebarCollapsed = false;
+    optimizeError = "";
     conversionProgress = 0;
-    conversionStatus = "Starting conversion...";
+    conversionItemProgress = null;
+    conversionStatus = "Starting optimization...";
     const conversionId = Date.now();
-    let errorAssetNames = [...selectedAssets, ...selectedImages];
+    const activeOptions = getActiveOptions();
     let worker;
     try {
-      const audioAssets = selectedAssets.map((key) =>
-        visibleAudioAssets.find((asset) => asset.key === key),
-      );
-      const imageAssets = selectedImages.map((key) =>
-        visibleImageAssets.find((asset) => asset.key === key),
-      );
-      errorAssetNames = [
-        ...audioAssets.map((asset, index) => asset?.name || selectedAssets[index]),
-        ...imageAssets.map((asset, index) => asset?.name || selectedImages[index]),
-      ];
-      if (audioAssets.some((asset) => !asset) || imageAssets.some((asset) => !asset))
-        throw new Error("a selected asset is no longer available");
       const result = await new Promise((resolve, reject) => {
         worker = new Worker(new URL("./conversion.worker.js", import.meta.url), {
           type: "module",
@@ -873,49 +1149,52 @@
           if (message.id !== conversionId) return;
           if (message.type === "progress") {
             conversionProgress = message.value;
+            conversionItemProgress = message.itemProgress ?? null;
             conversionStatus = message.status;
           } else if (message.type === "complete") resolve(message);
           else if (message.type === "error") reject(new Error(message.message));
         };
         worker.onerror = (event) =>
-          reject(new Error(event.message || "couldn't convert the selected assets"));
+          reject(new Error(event.message || "couldn't optimize this project"));
         worker.postMessage({
           type: "convert",
           id: conversionId,
           file: sourceProject.file,
-          audioAssets: JSON.parse(JSON.stringify(audioAssets)),
-          imageAssets: JSON.parse(JSON.stringify(imageAssets)),
-          imageFormats: JSON.parse(JSON.stringify(imageFormats)),
-          bitrate,
+          options: activeOptions,
         });
       });
-      const { blob, changes } = result;
+      const { blob, steps } = result;
       if (project !== sourceProject) return;
-      if (packagedUrl) URL.revokeObjectURL(packagedUrl);
       packagedUrl = URL.createObjectURL(blob);
-      packagedName = `${sourceProject.name}-converted.${sourceProject.extension}`;
+      packagedName = `${sourceProject.name}-optimized.${sourceProject.extension}`;
+      const compressionStep = steps.find((step) => step.key === "compression");
       conversionResults = {
         overall: getSavingsPercent(sourceProject.size, blob.size),
         before: sourceProject.size,
         after: blob.size,
-        assets: changes,
+        steps,
+        compression: compressionStep
+          ? {
+              saved: compressionStep.saved,
+              percent: sourceProject.size
+                ? (compressionStep.saved / sourceProject.size) * 100
+                : 0,
+            }
+          : null,
       };
+      optimizePage = "done";
     } catch (exception) {
-      const message =
+      optimizeError =
         exception.message ||
-        "something went wrong while converting the selected assets";
-      const names = errorAssetNames.filter(Boolean);
-      const hasAssetName =
-        names.some((name) => message.endsWith(`(${name})`)) ||
-        message.endsWith(`(${names.join(", ")})`);
-      error = hasAssetName
-        ? message
-        : `${message} (${names.join(", ") || "selected assets"})`;
+        "something went wrong while optimizing this project";
+      optimizePage = "options";
     } finally {
       worker?.terminate();
       if (conversionWorker === worker) conversionWorker = null;
       converting = false;
       conversionStatus = "";
+      conversionItemProgress = null;
+      sidebarCollapsed = false;
     }
   }
 
@@ -926,11 +1205,41 @@
   function formatSavings(percent) {
     return `${Math.abs(percent).toFixed(1)}%`;
   }
+
+  function formatExactBytes(bytes) {
+    const size = Math.abs(bytes);
+    return size < 1024 ? `${Math.round(size)} B` : formatBytes(size);
+  }
+
+  function formatSaved(bytes) {
+    if (!bytes) return "No change";
+    return `${bytes > 0 ? "−" : "+"}${formatExactBytes(bytes)}`;
+  }
+
+  function formatShare(bytes, total) {
+    const percent = total ? (Math.abs(bytes) / total) * 100 : 0;
+    return percent > 0 && percent < 0.1 ? "<0.1%" : `${percent.toFixed(1)}%`;
+  }
+
+  function formatStepSavings(bytes, total) {
+    if (!bytes) return "No change";
+    return `${formatSaved(bytes)} · ${formatShare(bytes, total)}`;
+  }
+
+  function describeCompression(compression) {
+    if (compression.saved <= 0)
+      return "Harder ZIP compression didn't change the size.";
+    const share =
+      compression.percent < 0.1 ? "<0.1%" : `${compression.percent.toFixed(1)}%`;
+    return `Harder ZIP compression alone saved ${formatExactBytes(compression.saved)}, which is ${share} of the original size.`;
+  }
 </script>
 
 <svelte:head>
   <title>{project ? `${project.name} - Blokko` : "Blokko"}</title>
 </svelte:head>
+
+<svelte:window onbeforeunload={handleBeforeUnload} />
 
 {#snippet digits(value)}
   {#each Array.from(String(value)) as char}<span class:one={char === "1"}>{char}</span>{/each}
@@ -968,10 +1277,10 @@
       </div>
       {#if compact}
         <div class="project-actions">
-          <md-filled-tonal-button role="button" tabindex="-1" onkeydown={handleMaterialButtonKeydown} onclick={() => fileInput?.click()}>
+          <md-filled-tonal-button role="button" tabindex="-1" onkeydown={handleMaterialButtonKeydown} disabled={converting} onclick={() => fileInput?.click()}>
             <md-icon slot="icon">refresh</md-icon>Choose another file
           </md-filled-tonal-button>
-          <md-outlined-button role="button" tabindex="-1" onkeydown={handleMaterialButtonKeydown} onclick={openUrlDialog}>
+          <md-outlined-button role="button" tabindex="-1" onkeydown={handleMaterialButtonKeydown} disabled={converting} onclick={openUrlDialog}>
             <md-icon slot="icon">link</md-icon>Open from URL
           </md-outlined-button>
         </div>
@@ -1072,6 +1381,241 @@
           </md-outlined-button>
         </div>
       </section>
+
+      <md-filled-card class="convert-card">
+        <div class="convert-copy">
+          <h2 class="md-typescale-title-large">
+            {#if converting}
+              Optimizing your project
+            {:else if conversionResults}
+              Your optimized project is ready
+            {:else}
+              Make this project smaller
+            {/if}
+          </h2>
+          <p class="md-typescale-body-medium">
+            {#if converting}
+              Progress is in the sidebar, so you can keep exploring your stats.
+            {:else if conversionResults}
+              {formatBytes(conversionResults.before)} to {formatBytes(conversionResults.after)}, which is {formatSavings(conversionResults.overall)} {conversionResults.overall >= 0 ? "smaller" : "larger"}.
+            {:else}
+              Pick what to optimize in your sounds, images, fonts and project data, then download the smaller copy.
+            {/if}
+          </p>
+        </div>
+        <div class="convert-actions">
+          {#if packagedUrl && !converting}
+            <md-filled-button href={packagedUrl} download={packagedName}>
+              <md-icon slot="icon">download</md-icon>Download optimized project
+            </md-filled-button>
+            <md-outlined-button
+              role="button"
+              tabindex="-1"
+              onkeydown={handleMaterialButtonKeydown}
+              onclick={openOptimizeDialog}
+            >
+              <md-icon slot="icon">list_alt</md-icon>View details
+            </md-outlined-button>
+          {:else}
+            <md-filled-button
+              role="button"
+              tabindex="-1"
+              onkeydown={handleMaterialButtonKeydown}
+              disabled={!project.hasArchive || converting}
+              onclick={openOptimizeDialog}
+            >
+              <md-icon slot="icon">auto_fix_high</md-icon>{converting ? "Optimizing..." : "Optimize"}
+            </md-filled-button>
+          {/if}
+        </div>
+      </md-filled-card>
+
+      <md-dialog bind:this={optimizeDialog} class="optimize-dialog">
+        <span slot="headline">{optimizeHeadline}</span>
+        <div slot="content" class="optimize-content">
+          {#if optimizePage === "done" && conversionResults}
+            <div class="optimize-results">
+              <div class="result-summary">
+                <span class="md-typescale-label-large">Project size</span>
+                <strong
+                  class="md-typescale-display-small"
+                  class:win-loss={conversionResults.overall < 0}
+                >
+                  {formatSavings(conversionResults.overall)}
+                  {conversionResults.overall >= 0 ? "smaller" : "larger"}
+                </strong>
+                <span class="muted md-typescale-body-medium">
+                  {formatBytes(conversionResults.before)} to {formatBytes(conversionResults.after)}
+                </span>
+                {#if conversionResults.compression}
+                  <span class="md-typescale-body-small">
+                    {describeCompression(conversionResults.compression)}
+                  </span>
+                {/if}
+                {#if conversionResults.overall < 0}
+                  <span class="md-typescale-body-small">
+                    This copy is larger than the original. Try different options.
+                  </span>
+                {/if}
+              </div>
+              <md-list class="result-steps">
+                {#each conversionResults.steps as step, index}
+                  {#if index > 0}<md-divider></md-divider>{/if}
+                  <md-list-item>
+                    <div slot="headline">{step.label}</div>
+                    <div slot="supporting-text">{step.detail}</div>
+                    {#if step.saved !== null}
+                      <strong
+                        slot="trailing-supporting-text"
+                        class="md-typescale-label-large"
+                        class:win-loss={step.saved < 0}
+                      >
+                        {formatStepSavings(step.saved, conversionResults.before)}
+                      </strong>
+                    {/if}
+                  </md-list-item>
+                {/each}
+              </md-list>
+              <md-text-button
+                class="change-options"
+                role="button"
+                tabindex="-1"
+                onkeydown={handleMaterialButtonKeydown}
+                onclick={() => (optimizePage = "options")}
+              >
+                <md-icon slot="icon">tune</md-icon>Change options
+              </md-text-button>
+            </div>
+          {:else}
+            <div class="optimize-toolbar">
+              <span class="selected-count md-typescale-label-large">
+                {selectedCount} selected
+              </span>
+              <md-text-button
+                role="button"
+                tabindex="-1"
+                onkeydown={handleMaterialButtonKeydown}
+                onclick={toggleAllOptions}
+              >
+                {allSelected ? "Clear all" : "Select all"}
+              </md-text-button>
+            </div>
+            {#each optimizationGroups as group, groupIndex}
+              {#if groupIndex > 0}<md-divider></md-divider>{/if}
+              <section class="option-group" aria-label={group.title}>
+                <h3 class="option-group-title md-typescale-title-small">{group.title}</h3>
+                <md-list class="option-list">
+                  {#each group.items as item}
+                    <md-list-item class:unavailable={!availability[item.key]}>
+                      <md-checkbox
+                        slot="start"
+                        id={`optimize-${item.key}`}
+                        touch-target="wrapper"
+                        checked={Boolean(options[item.key] && availability[item.key])}
+                        disabled={!availability[item.key]}
+                        onchange={(event) =>
+                          setOption(item.key, event.currentTarget.checked)}
+                      ></md-checkbox>
+                      <label slot="headline" for={`optimize-${item.key}`}>{item.label}</label>
+                      <label slot="supporting-text" for={`optimize-${item.key}`}>{item.detail}</label>
+                      {#if item.lossy}
+                        <span slot="trailing-supporting-text" class="md-typescale-label-small">Lossy</span>
+                      {/if}
+                    </md-list-item>
+                    {#if item.key === bitrateOwner}
+                      <md-list-item class="sub-option">
+                        <div slot="headline" class="sub-controls">
+                          <md-outlined-select
+                            label="Stereo bitrate"
+                            menu-positioning="popover"
+                            value={String(options.bitrate)}
+                            onchange={(event) =>
+                              setOption("bitrate", Number(event.currentTarget.value))}
+                          >
+                            {#each bitrateOptions as quality}
+                              <md-select-option
+                                value={String(quality)}
+                                selected={quality === options.bitrate}
+                              >
+                                <div slot="headline">{quality} kbps</div>
+                              </md-select-option>
+                            {/each}
+                          </md-outlined-select>
+                          <span class="muted md-typescale-body-small">Mono sounds use half of this.</span>
+                        </div>
+                      </md-list-item>
+                    {/if}
+                    {#if item.key === "jpg" && options.jpg && availability.jpg}
+                      <md-list-item class="sub-option">
+                        <div slot="headline" class="sub-controls">
+                          <md-outlined-select
+                            label="JPG quality"
+                            menu-positioning="popover"
+                            value={String(options.jpgQuality)}
+                            onchange={(event) =>
+                              setOption("jpgQuality", Number(event.currentTarget.value))}
+                          >
+                            {#each jpgQualityOptions as quality}
+                              <md-select-option
+                                value={String(quality)}
+                                selected={quality === options.jpgQuality}
+                              >
+                                <div slot="headline">{quality}</div>
+                              </md-select-option>
+                            {/each}
+                          </md-outlined-select>
+                          <label class="inline-check md-typescale-body-medium">
+                            <md-checkbox
+                              touch-target="wrapper"
+                              checked={options.jpgSubsample}
+                              onchange={(event) =>
+                                setOption("jpgSubsample", event.currentTarget.checked)}
+                            ></md-checkbox>
+                            Smaller color data (can blur sharp edges)
+                          </label>
+                        </div>
+                      </md-list-item>
+                    {/if}
+                  {/each}
+                </md-list>
+              </section>
+            {/each}
+          {/if}
+        </div>
+        <div slot="actions">
+          {#if optimizePage === "done" && conversionResults}
+            <md-text-button
+              role="button"
+              tabindex="-1"
+              onkeydown={handleMaterialButtonKeydown}
+              onclick={closeOptimizeDialog}
+            >
+              Close
+            </md-text-button>
+            <md-filled-button href={packagedUrl} download={packagedName}>
+              <md-icon slot="icon">download</md-icon>Download
+            </md-filled-button>
+          {:else}
+            <md-text-button
+              role="button"
+              tabindex="-1"
+              onkeydown={handleMaterialButtonKeydown}
+              onclick={closeOptimizeDialog}
+            >
+              Cancel
+            </md-text-button>
+            <md-filled-button
+              role="button"
+              tabindex="-1"
+              onkeydown={handleMaterialButtonKeydown}
+              disabled={selectedCount === 0}
+              onclick={runOptimization}
+            >
+              <md-icon slot="icon">auto_fix_high</md-icon>Optimize
+            </md-filled-button>
+          {/if}
+        </div>
+      </md-dialog>
 
       <md-filled-card
         class="stats-rail"
@@ -1240,307 +1784,6 @@
       </section>
     {/if}
 
-    {#if project && !loading}
-      <md-outlined-card class="asset-card">
-        <div class="section-heading">
-          <div>
-            <h2 class="md-typescale-title-large">Convert WAVs to MP3s</h2>
-          </div>
-        </div>
-        {#if visibleAudioAssets.length}
-          <div class="toolbar">
-            <md-text-button role="button" tabindex="-1" onkeydown={handleMaterialButtonKeydown} disabled={converting} onclick={selectAllAudio}>
-              {selectedAssets.length ===
-              visibleAudioAssets.filter((asset) => asset.available).length
-                ? "Clear selection"
-                : "Select all"}
-            </md-text-button>
-            <span class="selected-count md-typescale-label-large">
-              {selectedAssets.length} selected
-            </span>
-          </div>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead class="md-typescale-label-large">
-                <tr>
-                  <th class="check-cell"></th>
-                  <th>Sound</th>
-                  <th>Target</th>
-                  <th>Length</th>
-                  <th>Format</th>
-                  <th>Filename</th>
-                </tr>
-              </thead>
-              <tbody class="md-typescale-body-medium">
-                {#each visibleAudioAssets as asset}
-                  <tr class:selected={selectedAssets.includes(asset.key)}>
-                    <td class="check-cell">
-                      <md-checkbox
-                        checked={selectedAssets.includes(asset.key)}
-                        disabled={converting || !asset.available}
-                        onchange={(event) =>
-                          setAudioSelected(asset.key, event.currentTarget.checked)}
-                        aria-label={`Select ${asset.name}`}
-                      ></md-checkbox>
-                    </td>
-                    <td class="asset-label">{asset.name}</td>
-                    <td>{asset.target}</td>
-                    <td>
-                      {asset.samples && asset.rate
-                        ? `${(asset.samples / asset.rate).toFixed(1)} s`
-                        : "-"}
-                    </td>
-                    <td>
-                      <span class="format-tag md-typescale-label-medium">WAV</span>
-                    </td>
-                    <td class:missing={!asset.available} class="asset-name">
-                      {asset.available ? asset.filename : "Missing from project, somehow"}
-                    </td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
-          <div class="conversion-footer">
-            <md-outlined-select
-              class="bitrate-select"
-              label="MP3 bitrate"
-              menu-positioning="popover"
-              value={String(bitrate)}
-              onchange={(event) => {
-                bitrate = Number(event.currentTarget.value);
-                clearConvertedDownload();
-              }}
-            >
-              {#each bitrateOptions as quality}
-                <md-select-option
-                  value={String(quality)}
-                  selected={quality === bitrate}
-                >
-                  <div slot="headline">{quality} kbps</div>
-                </md-select-option>
-              {/each}
-            </md-outlined-select>
-          </div>
-        {:else}
-          <div class="empty-asset-panel md-typescale-body-large">
-            <md-icon>graphic_eq</md-icon>
-            <span>This project has no WAV sound assets.</span>
-          </div>
-        {/if}
-      </md-outlined-card>
-    {/if}
-
-    {#if project && !loading}
-      <md-outlined-card class="asset-card">
-        <div class="section-heading">
-          <div>
-            <h2 class="md-typescale-title-large">Optimize PNGs</h2>
-          </div>
-        </div>
-        {#if visibleImageAssets.length}
-          <div class="toolbar">
-            <md-text-button role="button" tabindex="-1" onkeydown={handleMaterialButtonKeydown} disabled={converting} onclick={selectAllImages}>
-              {selectedImages.length ===
-              visibleImageAssets.filter((asset) => asset.available).length
-                ? "Clear selection"
-                : "Select all"}
-            </md-text-button>
-            <div class="switch-row">
-              <md-switch
-                id="opaque-images-jpg"
-                selected={opaqueImagesAreJpg}
-                disabled={converting || !opaqueImageAssets.length}
-                onchange={toggleOpaqueImagesFormat}
-              ></md-switch>
-              <label class="md-typescale-label-large" for="opaque-images-jpg">
-                Set opaque images to JPG
-              </label>
-            </div>
-            <span class="selected-count md-typescale-label-large">
-              {selectedImages.length} selected
-            </span>
-          </div>
-          <div class="table-wrap">
-            <table class="data-table image-table">
-              <thead class="md-typescale-label-large">
-                <tr>
-                  <th class="check-cell"></th>
-                  <th>Costume</th>
-                  <th>Sprite</th>
-                  <th>Transparency</th>
-                  <th>Output</th>
-                  <th>Filename</th>
-                </tr>
-              </thead>
-              <tbody class="md-typescale-body-medium">
-                {#each visibleImageAssets as asset}
-                  <tr class:selected={selectedImages.includes(asset.key)}>
-                    <td class="check-cell">
-                      <md-checkbox
-                        checked={selectedImages.includes(asset.key)}
-                        disabled={converting || !asset.available}
-                        onchange={(event) =>
-                          setImageSelected(asset.key, event.currentTarget.checked)}
-                        aria-label={`Select ${asset.name}`}
-                      ></md-checkbox>
-                    </td>
-                    <td class="asset-label">{asset.name}</td>
-                    <td>{asset.target}</td>
-                    <td>
-                      <div
-                        role="img"
-                        aria-label={asset.transparent === null
-                          ? "Checking transparency"
-                          : asset.transparent
-                            ? "Transparent"
-                            : "Opaque"}
-                      >
-                        <md-checkbox
-                          inert
-                          checked={Boolean(asset.transparent)}
-                          indeterminate={asset.transparent === null}
-                        ></md-checkbox>
-                      </div>
-                    </td>
-                    <td>
-                      <md-outlined-select
-                        class="image-format"
-                        menu-positioning="popover"
-                        value={imageFormats[asset.key] ?? "png"}
-                        disabled={converting || asset.transparent !== false}
-                        aria-label={`Output format for ${asset.name}`}
-                        onchange={(event) => {
-                          imageFormats[asset.key] = event.currentTarget.value;
-                          clearConvertedDownload();
-                        }}
-                      >
-                        <md-select-option
-                          value="png"
-                          selected={(imageFormats[asset.key] ?? "png") === "png"}
-                        >
-                          <div slot="headline">Optimized PNG</div>
-                        </md-select-option>
-                        {#if asset.transparent === false}
-                          <md-select-option
-                            value="jpg"
-                            selected={imageFormats[asset.key] === "jpg"}
-                          >
-                            <div slot="headline">JPG</div>
-                          </md-select-option>
-                        {/if}
-                      </md-outlined-select>
-                    </td>
-                    <td class:missing={!asset.available} class="asset-name">
-                      {asset.available ? asset.filename : "Missing from project, somehow"}
-                    </td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
-          <div class="conversion-footer">
-            <span class="image-note md-typescale-body-medium">
-              Transparent pixels are kept when optimizing PNGs, but not when converting to JPG.
-              JPG is only used when it comes out at least 10% smaller than the optimized PNG.
-              Otherwise, the PNG is kept.
-            </span>
-          </div>
-        {:else}
-          <div class="empty-asset-panel md-typescale-body-large">
-            <md-icon>image</md-icon>
-            <span>This project has no PNG costume images.</span>
-          </div>
-        {/if}
-      </md-outlined-card>
-    {/if}
-
-    {#if project && !loading}
-      <md-filled-card class="convert-card">
-        <div class="convert-copy">
-          <h2 class="md-typescale-title-large">Optimized project goes here...</h2>
-          <p class="md-typescale-body-medium">
-            Pick the optimizations you want to apply, then convert and package the optimized version!
-          </p>
-        </div>
-        {#if packagedUrl}
-          <md-filled-button href={packagedUrl} download={packagedName}>
-            <md-icon slot="icon">download</md-icon>Download converted project
-          </md-filled-button>
-        {:else}
-          <md-filled-button
-            role="button"
-            tabindex="-1"
-            onkeydown={handleMaterialButtonKeydown}
-            disabled={!project.hasArchive ||
-              (!selectedAssets.length && !selectedImages.length) ||
-              converting}
-            onclick={convertSelectedAssets}
-          >
-            {#if converting}Converting and packaging...{:else}<md-icon slot="icon">auto_fix_high</md-icon>Optimize{/if}
-          </md-filled-button>
-        {/if}
-        {#if converting}
-          <div class="convert-progress">
-            <p class="md-typescale-body-medium">{conversionStatus}</p>
-            <div class="progress-row">
-              <md-linear-progress
-                value={conversionProgress / 100}
-                aria-label="Asset conversion progress"
-              ></md-linear-progress>
-              <strong class="progress-label md-typescale-label-large">
-                {Math.round(conversionProgress)}%
-              </strong>
-            </div>
-          </div>
-        {/if}
-        {#if conversionResults}
-          <div class="results">
-            <div class="results-overall">
-              <span class="md-typescale-label-large">Project size</span>
-              <strong
-                class="md-typescale-headline-small"
-                class:win-loss={conversionResults.overall < 0}
-              >
-                {formatSavings(conversionResults.overall)}
-                {conversionResults.overall >= 0 ? "smaller" : "larger"}
-              </strong>
-              <small class="md-typescale-body-small">
-                {formatBytes(conversionResults.before)} to {formatBytes(conversionResults.after)}
-              </small>
-            </div>
-            <md-list class="results-assets">
-              {#each conversionResults.assets as item}
-                <md-list-item>
-                  <div
-                    slot="headline"
-                    style="display: flex; align-items: baseline; gap: 8px; min-width: 0"
-                  >
-                    <span class="ellipsis" style="min-width: 0">{item.name}</span>
-                    {#if item.note}
-                      <span
-                        class="md-typescale-body-small"
-                        style="flex: none; color: var(--md-sys-color-on-surface-variant)"
-                      >
-                        {item.note}
-                      </span>
-                    {/if}
-                  </div>
-                  <strong
-                    slot="trailing-supporting-text"
-                    class="md-typescale-label-large"
-                    class:win-loss={item.savings < 0}
-                  >
-                    {formatSavings(item.savings)} {item.savings >= 0 ? "smaller" : "larger"}
-                  </strong>
-                </md-list-item>
-              {/each}
-            </md-list>
-          </div>
-        {/if}
-      </md-filled-card>
-    {/if}
-
     {#if error}
       <div class="error-message md-typescale-body-medium" role="alert">
         <md-icon>error</md-icon>
@@ -1568,6 +1811,116 @@
     <div class="toast md-typescale-body-medium" role="status">
       <md-icon>check</md-icon>{toast}
     </div>
+  {/if}
+
+  {#if sidebarOpen && project}
+    <aside
+      class="optimize-sidebar"
+      class:collapsed={sidebarCollapsed}
+      aria-label="Project optimization"
+      style={`--sidebar-x: ${sidebarPosition.x}px; --sidebar-y: ${sidebarPosition.y}px;`}
+    >
+      <button
+        type="button"
+        class="sheet-handle"
+        aria-label="Drag or toggle the optimization panel"
+        aria-expanded={!sidebarCollapsed}
+        onpointerdown={startSidebarDrag}
+        onpointermove={moveSidebar}
+        onpointerup={endSidebarDrag}
+        onpointercancel={endSidebarDrag}
+        onclick={toggleSidebarCollapsed}
+      ></button>
+      <div class="sidebar-header">
+        <div class="sidebar-icon"><md-icon>folder_zip</md-icon></div>
+        <div class="sidebar-project">
+          <h2 class="md-typescale-title-medium">{project.name}</h2>
+          <p class="muted md-typescale-body-small">
+            {project.platform} - {formatBytes(project.size)}
+          </p>
+        </div>
+        {#if !converting}
+          <md-icon-button
+            role="button"
+            tabindex="-1"
+            onkeydown={handleMaterialButtonKeydown}
+            aria-label="Dismiss"
+            onclick={() => (sidebarOpen = false)}
+          >
+            <md-icon>close</md-icon>
+          </md-icon-button>
+        {/if}
+      </div>
+      {#if converting}
+        <div class="sidebar-progress" role="status">
+          <p class="md-typescale-body-medium">{conversionStatus}</p>
+          <div class="progress-row">
+            <md-linear-progress
+              value={conversionProgress / 100}
+              aria-label="Optimization progress"
+            ></md-linear-progress>
+            <strong class="progress-label md-typescale-label-large">
+              {Math.round(conversionProgress)}%
+            </strong>
+          </div>
+          {#if conversionItemProgress !== null}
+            <md-linear-progress
+              value={conversionItemProgress}
+              aria-label="Current conversion step progress"
+            ></md-linear-progress>
+          {/if}
+        </div>
+        <p class="sidebar-extra muted md-typescale-body-small">
+          We'll be done soon! You can still see your stats while we optimize your project in the background.
+        </p>
+      {:else if optimizeError}
+        <div class="error-message md-typescale-body-medium" role="alert">
+          <md-icon>error</md-icon>
+          <span class="error-text">{optimizeError}</span>
+        </div>
+        <div class="sidebar-actions sidebar-extra">
+          <md-filled-button
+            role="button"
+            tabindex="-1"
+            onkeydown={handleMaterialButtonKeydown}
+            onclick={reviseOptions}
+          >
+            <md-icon slot="icon">tune</md-icon>Change options
+          </md-filled-button>
+        </div>
+      {:else if conversionResults}
+        <div class="sidebar-summary">
+          <strong
+            class="md-typescale-headline-small"
+            class:win-loss={conversionResults.overall < 0}
+          >
+            {formatSavings(conversionResults.overall)}
+            {conversionResults.overall >= 0 ? "smaller" : "larger"}
+          </strong>
+          <span class="muted md-typescale-body-small">
+            {formatBytes(conversionResults.before)} to {formatBytes(conversionResults.after)}
+          </span>
+          {#if conversionResults.compression}
+            <span class="muted md-typescale-body-small">
+              Harder compression: {formatSaved(conversionResults.compression.saved)} ({formatShare(conversionResults.compression.saved, conversionResults.before)} of the original)
+            </span>
+          {/if}
+        </div>
+        <div class="sidebar-actions sidebar-extra">
+          <md-text-button
+            role="button"
+            tabindex="-1"
+            onkeydown={handleMaterialButtonKeydown}
+            onclick={openOptimizeDialog}
+          >
+            View details
+          </md-text-button>
+          <md-filled-button href={packagedUrl} download={packagedName}>
+            <md-icon slot="icon">download</md-icon>Download
+          </md-filled-button>
+        </div>
+      {/if}
+    </aside>
   {/if}
 </div>
 {#if pieTooltip}
