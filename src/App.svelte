@@ -656,6 +656,30 @@
     optimizePage = "options";
     optimizeError = "";
     sidebarOpen = false;
+    conversionResults = getStoredOptimizationResults(nextProject);
+  }
+
+  function getStoredOptimizationResults(sourceProject) {
+    const metadata = sourceProject?.optimization;
+    if (!metadata) return null;
+    const compressionStep = metadata.steps.find(
+      (step) => step.key === "compression",
+    );
+    return {
+      overall: getSavingsPercent(metadata.originalBytes, sourceProject.size),
+      before: metadata.originalBytes,
+      after: sourceProject.size,
+      steps: metadata.steps,
+      compression: compressionStep
+        ? {
+            saved: compressionStep.saved,
+            percent: metadata.originalBytes
+              ? (compressionStep.saved / metadata.originalBytes) * 100
+              : 0,
+          }
+        : null,
+      optimizedAt: metadata.optimizedAt,
+    };
   }
 
   function plural(count, word) {
@@ -1075,7 +1099,7 @@
     if (packagedUrl) URL.revokeObjectURL(packagedUrl);
     packagedUrl = "";
     packagedName = "";
-    conversionResults = null;
+    conversionResults = getStoredOptimizationResults(project);
   }
 
   function getActiveOptions() {
@@ -1159,6 +1183,7 @@
         before: sourceProject.size,
         after: blob.size,
         steps,
+        optimizedAt: result.metadata.optimizedAt,
         compression: compressionStep
           ? {
               saved: compressionStep.saved,
@@ -1189,6 +1214,13 @@
 
   function formatSavings(percent) {
     return `${Math.abs(percent).toFixed(1)}%`;
+  }
+
+  function formatOptimizationDate(timestamp) {
+    return new Intl.DateTimeFormat(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(new Date(timestamp));
   }
 
   function formatExactBytes(bytes) {
@@ -1372,6 +1404,8 @@
           <h2 class="md-typescale-title-large">
             {#if converting}
               Optimizing your project
+            {:else if project.optimization && !packagedUrl}
+              This project is already optimized
             {:else if conversionResults}
               Your optimized project is ready
             {:else}
@@ -1381,6 +1415,9 @@
           <p class="md-typescale-body-medium">
             {#if converting}
               Progress is in the sidebar, so you can keep exploring your stats.
+            {:else if project.optimization && !packagedUrl && conversionResults}
+              Optimized {formatOptimizationDate(project.optimization.optimizedAt)}.
+              Went from {formatBytes(conversionResults.before)} to {formatBytes(conversionResults.after)}, which is {formatSavings(conversionResults.overall)} {conversionResults.overall >= 0 ? "smaller" : "larger"}.<br><b>This metadata will be removed automatically by the editor if this project is saved again!</b>
             {:else if conversionResults}
               {formatBytes(conversionResults.before)} to {formatBytes(conversionResults.after)}, which is {formatSavings(conversionResults.overall)} {conversionResults.overall >= 0 ? "smaller" : "larger"}.
             {:else}
@@ -1393,6 +1430,15 @@
             <md-filled-button href={packagedUrl} download={packagedName}>
               <md-icon slot="icon">download</md-icon>Download optimized project
             </md-filled-button>
+            <md-outlined-button
+              role="button"
+              tabindex="-1"
+              onkeydown={handleMaterialButtonKeydown}
+              onclick={openOptimizeDialog}
+            >
+              <md-icon slot="icon">list_alt</md-icon>View details
+            </md-outlined-button>
+          {:else if project.optimization && conversionResults && !converting}
             <md-outlined-button
               role="button"
               tabindex="-1"
@@ -1432,6 +1478,14 @@
                 <span class="muted md-typescale-body-medium">
                   {formatBytes(conversionResults.before)} to {formatBytes(conversionResults.after)}
                 </span>
+                {#if conversionResults.optimizedAt}
+                  <span class="muted md-typescale-body-small">
+                    Optimized {formatOptimizationDate(conversionResults.optimizedAt)}
+                  </span>
+                  <span class="muted md-typescale-body-small">
+                    <b>This metadata will be removed automatically by the editor if this project is saved again!</b>
+                  </span>
+                {/if}
                 {#if conversionResults.compression}
                   <span class="md-typescale-body-small">
                     {describeCompression(conversionResults.compression)}
@@ -1578,9 +1632,11 @@
             >
               Close
             </md-text-button>
-            <md-filled-button href={packagedUrl} download={packagedName}>
-              <md-icon slot="icon">download</md-icon>Download
-            </md-filled-button>
+            {#if packagedUrl}
+              <md-filled-button href={packagedUrl} download={packagedName}>
+                <md-icon slot="icon">download</md-icon>Download
+              </md-filled-button>
+            {/if}
           {:else}
             <md-text-button
               role="button"

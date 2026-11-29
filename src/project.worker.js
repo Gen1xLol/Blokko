@@ -18,6 +18,7 @@ self.onmessage = async (event) => {
     });
     progress(30, "Opening project archive...");
     archive = await JSZip.loadAsync(buffer);
+    const optimization = await readOptimizationMetadata(archive);
     progress(40, "Reading project data...");
     const entry =
       archive.file("project.json") ??
@@ -139,7 +140,7 @@ self.onmessage = async (event) => {
     self.postMessage({
       type: "complete",
       id,
-      project: { ...project, optimizable },
+      project: { ...project, optimizable, optimization },
       spriteColors,
     });
   } catch (error) {
@@ -150,6 +151,36 @@ self.onmessage = async (event) => {
     });
   }
 };
+
+async function readOptimizationMetadata(archive) {
+  const entry = archive.file("blokko.json");
+  if (!entry) return null;
+  try {
+    const metadata = JSON.parse(await entry.async("text"));
+    if (
+      metadata?.format !== "blokko.optimization" ||
+      metadata.version !== 1 ||
+      !Number.isFinite(metadata.optimizedAt) ||
+      !Number.isFinite(metadata.originalBytes) ||
+      !Number.isFinite(metadata.optimizedPayloadBytes) ||
+      !Number.isFinite(metadata.savedPayloadBytes) ||
+      !Number.isFinite(metadata.payloadSavingsPercent) ||
+      !Array.isArray(metadata.steps)
+    )
+      return null;
+    return {
+      ...metadata,
+      steps: metadata.steps.filter(
+        (step) =>
+          typeof step?.label === "string" &&
+          typeof step?.detail === "string" &&
+          (step.saved === null || Number.isFinite(step.saved)),
+      ),
+    };
+  } catch {
+    return null;
+  }
+}
 
 function readFile(file, onProgress) {
   return new Promise((resolve, reject) => {

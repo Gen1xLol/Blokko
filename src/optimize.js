@@ -180,6 +180,7 @@ export function findUnreferencedEntries(archive, projectText) {
       (entry) =>
         !entry.dir &&
         entry.name !== "project.json" &&
+        entry.name.toLowerCase() !== "blokko.json" &&
         !isJunkEntry(entry.name) &&
         !isReferenced(entry.name, projectText),
     )

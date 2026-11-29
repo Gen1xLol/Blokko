@@ -180,7 +180,7 @@ self.onmessage = async ({ data: request }) => {
       packagingStart = 96;
     }
 
-    const blob = await archive.generateAsync(
+    const optimizedBlob = await archive.generateAsync(
       {
         type: "blob",
         compression: "DEFLATE",
@@ -188,7 +188,7 @@ self.onmessage = async ({ data: request }) => {
       },
       (metadata) =>
         progress(
-          packagingStart + metadata.percent * ((100 - packagingStart) / 100),
+          packagingStart + metadata.percent * ((98 - packagingStart) / 100),
           "Packaging the optimized project...",
         ),
     );
@@ -197,9 +197,34 @@ self.onmessage = async ({ data: request }) => {
         key: "compression",
         label: "Compressed the archive harder",
         detail: "Maximum ZIP compression, with PNG, JPG and MP3 files stored as they are",
-        saved: baselineSize - blob.size,
+        saved: baselineSize - optimizedBlob.size,
       });
-    self.postMessage({ type: "complete", id, blob, steps });
+    const metadata = {
+      format: "blokko.optimization",
+      version: 1,
+      optimizedAt: Date.now(),
+      originalBytes: file.size,
+      optimizedPayloadBytes: optimizedBlob.size,
+      savedPayloadBytes: file.size - optimizedBlob.size,
+      payloadSavingsPercent: file.size
+        ? ((file.size - optimizedBlob.size) / file.size) * 100
+        : 0,
+      options: { ...options },
+      steps: steps.map((step) => ({ ...step })),
+    };
+    progress(98, "Writing optimization details...");
+    archive.file("blokko.json", JSON.stringify(metadata));
+    const blob = await archive.generateAsync(
+      {
+        type: "blob",
+        compression: "DEFLATE",
+        compressionOptions: { level: options.maxCompression ? 9 : 6 },
+      },
+      (metadata) =>
+        progress(98 + metadata.percent * 0.02, "Saving optimization details..."),
+    );
+    progress(100, "Optimization complete");
+    self.postMessage({ type: "complete", id, blob, steps, metadata });
   } catch (error) {
     self.postMessage({
       type: "error",
