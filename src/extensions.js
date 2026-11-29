@@ -1,4 +1,6 @@
-const internalDirectoryCache = new Map();
+const internalMapCache = new Map();
+const internalMapTtl = 300_000;
+const extensionsPathPrefix = "../extensions/";
 
 export function createExtensionMetadata(extensionIds, extensionURLs, vmSource) {
   return extensionIds.map((id) => ({
@@ -20,14 +22,14 @@ export async function lookUpExtensionMetadata(
   vmSource,
 ) {
   const internalIds = extensionIds.filter((id) => !extensionURLs[id]);
-  let directories = [];
+  let extensionMap = new Map();
   let listingReason = "";
   if (internalIds.length) {
     try {
-      directories = await getInternalExtensionDirectories(vmSource);
+      extensionMap = await getInternalExtensionMap(vmSource);
     } catch (exception) {
       listingReason =
-        exception.message || "couldn't list internal extensions.";
+        exception.message || "couldn't read the internal extension list.";
     }
   }
   const sources = extensionIds.map((id) => ({
@@ -36,7 +38,7 @@ export async function lookUpExtensionMetadata(
       id,
       extensionURLs,
       vmSource,
-      directories,
+      extensionMap,
       listingReason,
     ),
   }));
@@ -93,82 +95,112 @@ export function getExtensionSourceLabel(extension) {
   return "(Custom)";
 }
 
-async function getInternalExtensionDirectories(vmSource) {
-  if (internalDirectoryCache.has(vmSource))
-    return internalDirectoryCache.get(vmSource);
-  const { repository, path } = getInternalExtensionLocation(vmSource);
+async function getInternalExtensionMap(vmSource) {
+  const cached = internalMapCache.get(vmSource);
+  if (cached && cached.expires > Date.now()) return cached.request;
+  const { repository, managerPath } = getInternalExtensionLocation(vmSource);
   const request = (async () => {
-    const url = `https://api.github.com/repos/${repository}/contents/${path}?ref=develop`;
+    const url = `https://raw.githubusercontent.com/${repository}/refs/heads/develop/${managerPath}`;
     const response = await fetch(url, {
       credentials: "omit",
-      headers: { Accept: "application/vnd.github+json" },
       mode: "cors",
       signal: AbortSignal.timeout(12000),
     });
     if (!response.ok)
       throw new Error(
-        `couldn't list ${vmSource} extensions (${response.status}).`,
+        `couldn't read the ${vmSource} extension manager (${response.status}).`,
       );
-    const content = await response.json();
-    if (!Array.isArray(content))
-      throw new Error(`couldn't read the ${vmSource} extension list.`);
-    return content
-      .filter(
-        (entry) => entry.type === "dir" && typeof entry.name === "string",
-      )
-      .map((entry) => entry.name);
+    const extensionMap = parseExtensionManager(
+      await readExtensionSource(response, 1_000_000),
+    );
+    if (!extensionMap.size)
+      throw new Error(
+        `couldn't find any extensions in the ${vmSource} extension manager.`,
+      );
+    return extensionMap;
   })();
-  internalDirectoryCache.set(vmSource, request);
-  request.catch(() => internalDirectoryCache.delete(vmSource));
+  internalMapCache.set(vmSource, {
+    request,
+    expires: Date.now() + internalMapTtl,
+  });
+  request.catch(() => {
+    if (internalMapCache.get(vmSource)?.request === request)
+      internalMapCache.delete(vmSource);
+  });
   return request;
+}
+
+function matchesToken(token, type, value) {
+  return token?.type === type && token.value === value;
+}
+
+function parseExtensionManager(source) {
+  const { tokens } = tokenize(source, 0, false);
+  const extensionMap = new Map();
+  tokens.forEach((token, index) => {
+    if (token.type !== "str" || !token.value.startsWith(extensionsPathPrefix))
+      return;
+    const key = tokens[index - 7];
+    const registered =
+      (key?.type === "id" || key?.type === "str") &&
+      matchesToken(tokens[index - 6], "p", ":") &&
+      matchesToken(tokens[index - 5], "p", "(") &&
+      matchesToken(tokens[index - 4], "p", ")") &&
+      matchesToken(tokens[index - 3], "p", "=>") &&
+      matchesToken(tokens[index - 2], "id", "require") &&
+      matchesToken(tokens[index - 1], "p", "(") &&
+      matchesToken(tokens[index + 1], "p", ")");
+    if (!registered) return;
+    const modulePath = token.value.slice(extensionsPathPrefix.length);
+    const safe = modulePath
+      .split("/")
+      .every((part) => part && part !== "." && part !== "..");
+    if (safe && !extensionMap.has(key.value))
+      extensionMap.set(key.value, modulePath);
+  });
+  return extensionMap;
 }
 
 function getExtensionSource(
   id,
   extensionURLs,
   vmSource,
-  directories,
+  extensionMap,
   listingReason,
 ) {
   if (extensionURLs[id])
     return { url: extensionURLs[id], source: "Project URL" };
   const { repository, path } = getInternalExtensionLocation(vmSource);
-  const matchedDirectory = findInternalExtensionDirectory(id, directories);
-  const sourceId = matchedDirectory ?? id;
+  const modulePath = extensionMap.get(id) ?? null;
+  const sourcePath = modulePath ?? id;
+  const encodedPath = sourcePath.split("/").map(encodeURIComponent).join("/");
+  const file = encodedPath.endsWith(".js")
+    ? encodedPath
+    : `${encodedPath}/index.js`;
   return {
-    url: `https://raw.githubusercontent.com/${repository}/refs/heads/develop/${path}/${encodeURIComponent(sourceId)}/index.js`,
+    url: `https://raw.githubusercontent.com/${repository}/refs/heads/develop/${path}/${file}`,
     source: vmSource === "penguinmod" ? "PenguinMod VM" : "Scratch VM",
-    resolvedId: sourceId,
-    reason: matchedDirectory
+    resolvedId: sourcePath,
+    reason: modulePath
       ? ""
       : listingReason ||
-        "no matching extension directory was found, we tried the original ID as a fallback",
+        "this extension isn't registered in the VM's extension manager, we tried the original ID as a fallback",
   };
 }
 
 function getInternalExtensionLocation(vmSource) {
   return vmSource === "penguinmod"
-    ? { repository: "PenguinMod/PenguinMod-Vm", path: "src/extensions" }
+    ? {
+        repository: "PenguinMod/PenguinMod-Vm",
+        path: "src/extensions",
+        managerPath: "src/extension-support/extension-manager.js",
+      }
     : {
         repository: "scratchfoundation/scratch-editor",
         path: "packages/scratch-vm/src/extensions",
+        managerPath:
+          "packages/scratch-vm/src/extension-support/extension-manager.js",
       };
-}
-
-function findInternalExtensionDirectory(id, directories) {
-  const normalize = (value) => value.toLowerCase().replace(/[^a-z0-9]/g, "");
-  const idKey = normalize(id);
-  const exact = directories.filter((name) => normalize(name) === idKey);
-  if (exact.length === 1) return exact[0];
-  if (exact.length > 1) return null;
-  const aliases = directories.filter((name) => {
-    const parts = name
-      .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
-      .split(/[_-]+/)
-      .map(normalize);
-    return parts.some((_, index) => parts.slice(index).join("") === idKey);
-  });
-  return aliases.length === 1 ? aliases[0] : null;
 }
 
 async function readExtensionSource(response, limit) {
