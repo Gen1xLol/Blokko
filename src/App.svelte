@@ -1429,14 +1429,6 @@
     if (!bytes) return "No change";
     return `${formatSaved(bytes)} · ${formatShare(bytes, total)}`;
   }
-
-  function describeCompression(compression) {
-    if (compression.saved <= 0)
-      return "Harder ZIP compression didn't change the size.";
-    const share =
-      compression.percent < 0.1 ? "<0.1%" : `${compression.percent.toFixed(1)}%`;
-    return `Harder ZIP compression alone saved ${formatExactBytes(compression.saved)}, which is ${share} of the original size.`;
-  }
 </script>
 
 <svelte:head>
@@ -1692,11 +1684,6 @@
                   </span>
                   <span class="muted md-typescale-body-small">
                     <b>This metadata will be removed automatically by the editor if this project is saved again!</b>
-                  </span>
-                {/if}
-                {#if conversionResults.compression}
-                  <span class="md-typescale-body-small">
-                    {describeCompression(conversionResults.compression)}
                   </span>
                 {/if}
                 {#if conversionResults.overall < 0}
