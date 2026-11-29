@@ -791,7 +791,15 @@
       );
 
     const csv = rows
-      .map((row) => row.map((value) => `"${String(value ?? "").replaceAll('"', '""')}"`).join(","))
+      .map((row) =>
+        row
+          .map((value) => {
+            const cell = String(value ?? "");
+            const safeCell = /^[=+\-@\t\r]/.test(cell) ? `'${cell}` : cell;
+            return `"${safeCell.replaceAll('"', '""')}"`;
+          })
+          .join(","),
+      )
       .join("\r\n");
     const blob = new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
