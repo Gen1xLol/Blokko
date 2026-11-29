@@ -96,12 +96,9 @@ export function getExtensionSourceLabel(extension) {
 async function getInternalExtensionDirectories(vmSource) {
   if (internalDirectoryCache.has(vmSource))
     return internalDirectoryCache.get(vmSource);
-  const repository =
-    vmSource === "penguinmod"
-      ? "PenguinMod/PenguinMod-Vm"
-      : "scratchfoundation/scratch-vm";
+  const { repository, path } = getInternalExtensionLocation(vmSource);
   const request = (async () => {
-    const url = `https://api.github.com/repos/${repository}/contents/src/extensions?ref=develop`;
+    const url = `https://api.github.com/repos/${repository}/contents/${path}?ref=develop`;
     const response = await fetch(url, {
       credentials: "omit",
       headers: { Accept: "application/vnd.github+json" },
@@ -135,14 +132,11 @@ function getExtensionSource(
 ) {
   if (extensionURLs[id])
     return { url: extensionURLs[id], source: "Project URL" };
-  const repository =
-    vmSource === "penguinmod"
-      ? "PenguinMod/PenguinMod-Vm"
-      : "scratchfoundation/scratch-vm";
+  const { repository, path } = getInternalExtensionLocation(vmSource);
   const matchedDirectory = findInternalExtensionDirectory(id, directories);
   const sourceId = matchedDirectory ?? id;
   return {
-    url: `https://raw.githubusercontent.com/${repository}/refs/heads/develop/src/extensions/${encodeURIComponent(sourceId)}/index.js`,
+    url: `https://raw.githubusercontent.com/${repository}/refs/heads/develop/${path}/${encodeURIComponent(sourceId)}/index.js`,
     source: vmSource === "penguinmod" ? "PenguinMod VM" : "Scratch VM",
     resolvedId: sourceId,
     reason: matchedDirectory
@@ -150,6 +144,15 @@ function getExtensionSource(
       : listingReason ||
         "no matching extension directory was found, we tried the original ID as a fallback",
   };
+}
+
+function getInternalExtensionLocation(vmSource) {
+  return vmSource === "penguinmod"
+    ? { repository: "PenguinMod/PenguinMod-Vm", path: "src/extensions" }
+    : {
+        repository: "scratchfoundation/scratch-editor",
+        path: "packages/scratch-vm/src/extensions",
+      };
 }
 
 function findInternalExtensionDirectory(id, directories) {
