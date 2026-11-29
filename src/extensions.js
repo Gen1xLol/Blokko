@@ -1,6 +1,8 @@
 const internalMapCache = new Map();
 const internalMapTtl = 300_000;
 const extensionsPathPrefix = "../extensions/";
+const maxExtensionLookups = 40;
+const extensionLookupConcurrency = 4;
 
 export function createExtensionMetadata(extensionIds, extensionURLs, vmSource) {
   return extensionIds.map((id) => ({
@@ -42,51 +44,87 @@ export async function lookUpExtensionMetadata(
       listingReason,
     ),
   }));
-  return Promise.all(
-    sources.map(
-      async ({ id, url: sourceUrl, source, resolvedId, reason }) => {
-        const fallback = {
-          id,
-          source,
-          resolvedId,
-          name: humanizeExtensionId(id),
-          color: "#2BBE8C",
-          status: "unavailable",
-          reason,
-        };
-        try {
-          if (isDataUri(sourceUrl)) {
-            const source = decodeDataUri(sourceUrl, 2_000_000);
-            const info = extractExtensionInfo(source, id);
-            return { ...fallback, ...info, status: "loaded" };
-          }
-          const url = new URL(sourceUrl);
-          const response = await fetch(url, {
-            credentials: "omit",
-            mode: "cors",
-            signal: AbortSignal.timeout(12000),
-          });
-          if (!response.ok)
-            throw new Error(`request returned ${response.status}`);
-          const finalUrl = new URL(response.url);
-          if (
-            finalUrl.protocol !== "https:" ||
-            isLocalHost(finalUrl.hostname)
-          )
-            throw new Error("the extension redirected to a restricted URL");
-          const source = await readExtensionSource(response, 2_000_000);
-          const info = extractExtensionInfo(source, id);
-          return { ...fallback, ...info, status: "loaded" };
-        } catch (exception) {
-          return {
-            ...fallback,
-            status: "unavailable",
-            reason: exception.message || "couldn't read the extension source",
-          };
-        }
-      },
-    ),
+  const results = sources.map((entry) => ({
+    id: entry.id,
+    source: entry.source,
+    resolvedId: entry.resolvedId,
+    name: humanizeExtensionId(entry.id),
+    color: "#2BBE8C",
+    status: "unavailable",
+    reason: entry.reason,
+  }));
+  const lookups = sources
+    .map((entry, index) => ({ ...entry, index }))
+    .filter((entry) => entry.url);
+  const queuedLookups = lookups.slice(0, maxExtensionLookups);
+  for (const { index } of lookups.slice(maxExtensionLookups))
+    results[index].reason = "the extension metadata lookup limit was reached";
+
+  let nextLookup = 0;
+  const workerCount = Math.min(
+    extensionLookupConcurrency,
+    queuedLookups.length,
   );
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextLookup < queuedLookups.length) {
+        const { index, ...entry } = queuedLookups[nextLookup++];
+        results[index] = await lookUpExtensionSource(entry);
+      }
+    }),
+  );
+  return results;
+}
+
+async function lookUpExtensionSource({
+  id,
+  url: sourceUrl,
+  source,
+  resolvedId,
+  reason,
+}) {
+  const fallback = {
+    id,
+    source,
+    resolvedId,
+    name: humanizeExtensionId(id),
+    color: "#2BBE8C",
+    status: "unavailable",
+    reason,
+  };
+  try {
+    if (isDataUri(sourceUrl)) {
+      const source = decodeDataUri(sourceUrl, 2_000_000);
+      const info = extractExtensionInfo(source, id);
+      return { ...fallback, ...info, status: "loaded" };
+    }
+    const url = new URL(sourceUrl);
+    if (url.protocol !== "https:" || isRestrictedHost(url.hostname))
+      throw new Error("the extension uses a restricted URL");
+    const response = await fetch(url, {
+      credentials: "omit",
+      mode: "cors",
+      redirect: "error",
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!response.ok)
+      throw new Error(`request returned ${response.status}`);
+    const finalUrl = new URL(response.url);
+    if (
+      finalUrl.protocol !== "https:" ||
+      isRestrictedHost(finalUrl.hostname)
+    )
+      throw new Error("the extension redirected to a restricted URL");
+    const sourceText = await readExtensionSource(response, 2_000_000);
+    const info = extractExtensionInfo(sourceText, id);
+    return { ...fallback, ...info, status: "loaded" };
+  } catch (exception) {
+    return {
+      ...fallback,
+      status: "unavailable",
+      reason: exception.message || "couldn't read the extension source",
+    };
+  }
 }
 
 export function getExtensionSourceLabel(extension) {
@@ -180,19 +218,26 @@ function getExtensionSource(
     };
   const { repository, path } = getInternalExtensionLocation(vmSource);
   const modulePath = extensionMap.get(id) ?? null;
-  const sourcePath = modulePath ?? id;
-  const encodedPath = sourcePath.split("/").map(encodeURIComponent).join("/");
+  if (!modulePath)
+    return {
+      source: getVmSourceName(vmSource),
+      resolvedId: id,
+      reason:
+        listingReason ||
+        "this extension isn't registered in the VM's extension manager",
+    };
+  const encodedPath = modulePath
+    .split("/")
+    .map(encodeURIComponent)
+    .join("/");
   const file = encodedPath.endsWith(".js")
     ? encodedPath
     : `${encodedPath}/index.js`;
   return {
     url: `https://raw.githubusercontent.com/${repository}/refs/heads/develop/${path}/${file}`,
     source: getVmSourceName(vmSource),
-    resolvedId: sourcePath,
-    reason: modulePath
-      ? ""
-      : listingReason ||
-        "this extension isn't registered in the VM's extension manager, we tried the original ID as a fallback",
+    resolvedId: modulePath,
+    reason: "",
   };
 }
 
@@ -287,24 +332,100 @@ function decodeDataUri(value, limit) {
   return source;
 }
 
-function isLocalHost(hostname) {
+function isRestrictedHost(hostname) {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  return (
+  if (
     host === "localhost" ||
     host.endsWith(".localhost") ||
-    host.endsWith(".local") ||
-    host === "::1" ||
-    host === "::" ||
-    host.startsWith("fc") ||
-    host.startsWith("fd") ||
-    /^fe[89ab]/.test(host) ||
-    host === "0.0.0.0" ||
-    /^127\./.test(host) ||
-    /^10\./.test(host) ||
-    /^192\.168\./.test(host) ||
-    /^169\.254\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    host.endsWith(".local")
+  )
+    return true;
+
+  let normalizedHost;
+  try {
+    normalizedHost = new URL(`http://${hostname}/`).hostname
+      .toLowerCase()
+      .replace(/^\[|\]$/g, "");
+  } catch {
+    return false;
+  }
+
+  const ipv4 = parseIPv4(normalizedHost);
+  if (ipv4) {
+    const address = ipv4.reduce((value, octet) => value * 256 + octet, 0);
+    return [
+      [0x00000000, 8],
+      [0x0a000000, 8],
+      [0x64400000, 10],
+      [0x7f000000, 8],
+      [0xa9fe0000, 16],
+      [0xac100000, 12],
+      [0xc0000000, 24],
+      [0xc0000200, 24],
+      [0xc0586300, 24],
+      [0xc0a80000, 16],
+      [0xc6120000, 15],
+      [0xc6336400, 24],
+      [0xcb007100, 24],
+      [0xe0000000, 4],
+      [0xf0000000, 4],
+    ].some(([network, prefix]) => isInIPv4Range(address, network, prefix));
+  }
+
+  const ipv6 = parseIPv6(normalizedHost);
+  if (!ipv6) return false;
+  const isInPrefix = (prefix, length) =>
+    ipv6.slice(0, Math.ceil(length / 16)).every((word, index) => {
+      const remainingBits = length - index * 16;
+      const mask = remainingBits >= 16 ? 0xffff : 0xffff << (16 - remainingBits);
+      return (word & mask) === (prefix[index] & mask);
+    });
+  return (
+    !isInPrefix([0x2000], 3) ||
+    isInPrefix([0x2001, 0x0db8], 32) ||
+    isInPrefix([0x2001], 23) ||
+    isInPrefix([0x2002], 16) ||
+    isInPrefix([0x0064, 0xff9b, 0x0001], 48) ||
+    isInPrefix([0x0064, 0xff9b], 96)
   );
+}
+
+function parseIPv4(hostname) {
+  const match = hostname.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (!match) return null;
+  const octets = match.slice(1).map(Number);
+  return octets.every((octet) => octet >= 0 && octet <= 255)
+    ? octets
+    : null;
+}
+
+function parseIPv6(hostname) {
+  if (!hostname.includes(":")) return null;
+  const halves = hostname.split("::");
+  if (halves.length > 2) return null;
+  const parseHalf = (half) =>
+    half ? half.split(":").map((part) => parseInt(part, 16)) : [];
+  const left = parseHalf(halves[0]);
+  const right = parseHalf(halves[1] ?? "");
+  if (
+    [...left, ...right].some(
+      (word) => !Number.isInteger(word) || word < 0 || word > 0xffff,
+    )
+  )
+    return null;
+  const missing = 8 - left.length - right.length;
+  if (
+    (halves.length === 1 && missing !== 0) ||
+    (halves.length === 2 && missing < 1)
+  )
+    return null;
+  const words = [...left, ...Array(missing).fill(0), ...right];
+  return words;
+}
+
+function isInIPv4Range(address, network, prefix) {
+  const mask = (0xffffffff << (32 - prefix)) >>> 0;
+  return ((address & mask) >>> 0) === ((network & mask) >>> 0);
 }
 
 function humanizeExtensionId(id) {
