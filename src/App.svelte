@@ -99,6 +99,7 @@
   let optimizeError = $state("");
   let sidebarOpen = $state(false);
   let sidebarPosition = $state({ x: 0, y: 0 });
+  let sidebarIsDragging = $state(false);
   let sidebarDrag = null;
   let loading = $state(false);
   let importingUrl = $state(false);
@@ -143,9 +144,10 @@
   let conversionWorker;
 
   function startSidebarDrag(event) {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || event.isPrimary === false) return;
     const sidebar = event.currentTarget.closest(".optimize-sidebar");
     if (!sidebar) return;
+    event.preventDefault();
     const rect = sidebar.getBoundingClientRect();
     sidebarDrag = {
       pointerId: event.pointerId,
@@ -154,6 +156,7 @@
       rect,
       position: { ...sidebarPosition },
     };
+    sidebarIsDragging = true;
     event.currentTarget.setPointerCapture(event.pointerId);
   }
 
@@ -174,6 +177,7 @@
   function endSidebarDrag(event) {
     if (!sidebarDrag || event.pointerId !== sidebarDrag.pointerId) return;
     sidebarDrag = null;
+    sidebarIsDragging = false;
   }
 
   const stats = $derived(
@@ -1435,7 +1439,12 @@
   <title>{project ? `${project.name} - Blokko` : "Blokko"}</title>
 </svelte:head>
 
-<svelte:window onbeforeunload={handleBeforeUnload} />
+<svelte:window
+  onbeforeunload={handleBeforeUnload}
+  onpointermove={moveSidebar}
+  onpointerup={endSidebarDrag}
+  onpointercancel={endSidebarDrag}
+/>
 
 {#snippet digits(value)}
   {#each Array.from(String(value)) as char}<span class:one={char === "1"}>{char}</span>{/each}
@@ -2053,6 +2062,7 @@
   {#if sidebarOpen && project}
     <aside
       class="optimize-sidebar"
+      class:dragging={sidebarIsDragging}
       aria-label="Project optimization"
       style={`--sidebar-x: ${sidebarPosition.x}px; --sidebar-y: ${sidebarPosition.y}px;`}
     >
@@ -2061,9 +2071,6 @@
         class="sheet-handle"
         aria-label="Drag to move the optimization window"
         onpointerdown={startSidebarDrag}
-        onpointermove={moveSidebar}
-        onpointerup={endSidebarDrag}
-        onpointercancel={endSidebarDrag}
       ></button>
       <div class="sidebar-header">
         <div class="sidebar-icon"><md-icon>folder_zip</md-icon></div>
