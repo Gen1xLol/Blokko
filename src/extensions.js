@@ -7,9 +7,7 @@ export function createExtensionMetadata(extensionIds, extensionURLs, vmSource) {
     id,
     source: extensionURLs[id]
       ? "Project URL"
-      : vmSource === "penguinmod"
-        ? "PenguinMod VM"
-        : "Scratch VM",
+      : getVmSourceName(vmSource),
     name: humanizeExtensionId(id),
     color: "#2BBE8C",
     status: "loading",
@@ -21,7 +19,9 @@ export async function lookUpExtensionMetadata(
   extensionURLs,
   vmSource,
 ) {
-  const internalIds = extensionIds.filter((id) => !extensionURLs[id]);
+  const internalIds = extensionIds.filter(
+    (id) => !extensionURLs[id] && id !== "tw",
+  );
   let extensionMap = new Map();
   let listingReason = "";
   if (internalIds.length) {
@@ -91,6 +91,7 @@ export async function lookUpExtensionMetadata(
 
 export function getExtensionSourceLabel(extension) {
   if (extension.source === "PenguinMod VM") return "(PenguinMod)";
+  if (extension.source === "TurboWarp VM") return "(TurboWarp)";
   if (extension.source === "Scratch VM") return "(Scratch)";
   return "(Custom)";
 }
@@ -170,6 +171,13 @@ function getExtensionSource(
 ) {
   if (extensionURLs[id])
     return { url: extensionURLs[id], source: "Project URL" };
+  if (id === "tw")
+    return {
+      url: "https://raw.githubusercontent.com/TurboWarp/scratch-vm/refs/heads/develop/src/extensions/tw/index.js",
+      source: "TurboWarp VM",
+      resolvedId: id,
+      reason: "",
+    };
   const { repository, path } = getInternalExtensionLocation(vmSource);
   const modulePath = extensionMap.get(id) ?? null;
   const sourcePath = modulePath ?? id;
@@ -179,7 +187,7 @@ function getExtensionSource(
     : `${encodedPath}/index.js`;
   return {
     url: `https://raw.githubusercontent.com/${repository}/refs/heads/develop/${path}/${file}`,
-    source: vmSource === "penguinmod" ? "PenguinMod VM" : "Scratch VM",
+    source: getVmSourceName(vmSource),
     resolvedId: sourcePath,
     reason: modulePath
       ? ""
@@ -189,18 +197,30 @@ function getExtensionSource(
 }
 
 function getInternalExtensionLocation(vmSource) {
-  return vmSource === "penguinmod"
-    ? {
-        repository: "PenguinMod/PenguinMod-Vm",
-        path: "src/extensions",
-        managerPath: "src/extension-support/extension-manager.js",
-      }
-    : {
-        repository: "scratchfoundation/scratch-editor",
-        path: "packages/scratch-vm/src/extensions",
-        managerPath:
-          "packages/scratch-vm/src/extension-support/extension-manager.js",
-      };
+  if (vmSource === "penguinmod")
+    return {
+      repository: "PenguinMod/PenguinMod-Vm",
+      path: "src/extensions",
+      managerPath: "src/extension-support/extension-manager.js",
+    };
+  if (vmSource === "turbowarp")
+    return {
+      repository: "TurboWarp/scratch-vm",
+      path: "src/extensions",
+      managerPath: "src/extension-support/extension-manager.js",
+    };
+  return {
+    repository: "scratchfoundation/scratch-editor",
+    path: "packages/scratch-vm/src/extensions",
+    managerPath:
+      "packages/scratch-vm/src/extension-support/extension-manager.js",
+  };
+}
+
+function getVmSourceName(vmSource) {
+  if (vmSource === "penguinmod") return "PenguinMod VM";
+  if (vmSource === "turbowarp") return "TurboWarp VM";
+  return "Scratch VM";
 }
 
 async function readExtensionSource(response, limit) {

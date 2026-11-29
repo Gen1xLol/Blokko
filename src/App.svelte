@@ -523,7 +523,7 @@
           );
           return {
             ...item,
-            label: metadata?.name ?? humanizeExtensionId(item.label),
+            label: metadata?.name,
             color: metadata?.color ?? "#2BBE8C",
           };
         });
@@ -843,19 +843,16 @@
         : undefined;
       let file;
       let projectTitle;
-      let sourcePlatform;
       if (scratch) {
-        sourcePlatform = "Scratch";
         const fetchedProject = await fetchScratchProject(scratch);
         file = fetchedProject.file;
         projectTitle = fetchedProject.title;
       } else if (PMstudio || PMprojects) {
-        sourcePlatform = "PenguinMod";
         const fetchedProject = await fetchPenguinModProject(PMstudio || PMprojects);
         file = fetchedProject.file;
         projectTitle = fetchedProject.title;
       } else throw new Error("enter a valid Scratch or PenguinMod project URL");
-      const projectLoading = loadProject(file, sourcePlatform, projectTitle);
+      const projectLoading = loadProject(file, projectTitle);
       await tick();
       void urlDialog?.close();
       await projectLoading;
@@ -1189,7 +1186,7 @@
       .replace(/[. ]+$/g, "") || fallback;
   }
 
-  async function loadProject(file, sourcePlatform = "", displayName = "") {
+  async function loadProject(file, displayName = "") {
     if (!file || converting) return;
     const loadId = ++activeLoadId;
     cancelActiveLoad?.();
@@ -1228,7 +1225,7 @@
       const analyzed = {
         ...result.project,
         name: displayName || result.project.name,
-        platform: sourcePlatform || (extension === "pmp" ? "PenguinMod" : result.project.platform),
+        platform: result.project.platform,
         file,
         spriteColors: result.spriteColors,
       };
@@ -1264,7 +1261,11 @@
     const lookupId = ++extensionLookupId;
     extensionLookupBusy = true;
     const vmSource =
-      project.extension.toLowerCase() === "pmp" ? "penguinmod" : "scratch";
+      project.platform === "PenguinMod"
+        ? "penguinmod"
+        : project.platform === "TurboWarp"
+          ? "turbowarp"
+          : "scratch";
     extensionMetadata = createExtensionMetadata(
       extensionIds,
       extensionURLs,

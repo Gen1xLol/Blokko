@@ -197,9 +197,7 @@ export function inspectProject(data, file, archive) {
     extension: file.name.split(".").pop(),
     file,
     size: file.size,
-    platform:
-      data.meta?.platform?.name ??
-      (declaredExtensions.length ? "PenguinMod" : "TurboWarp"),
+    platform: data.meta?.platform?.name ?? "Scratch",
     data,
     archive,
     hasArchive: Boolean(archive),
