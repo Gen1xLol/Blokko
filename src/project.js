@@ -37,21 +37,19 @@ export function inspectProject(data, file, archive) {
   const declaredExtensions = [...new Set(data.extensions ?? [])];
   const extensionUsage = new Map(declaredExtensions.map((name) => [name, 0]));
   const categoryUsage = new Map();
-  const blockStores = [
-    ...new Set(data.targets.map((target) => target.blocks).filter(Boolean)),
-  ];
   const targetStats = data.targets.map((target, index) => {
     const categories = new Map();
     const allBlocks = Object.values(target.blocks ?? {});
     const blocks = allBlocks.filter(
-      (block) => block?.opcode && !block.shadow,
+      (block) => typeof block?.opcode === "string" && !block.shadow,
     );
     for (const block of blocks) {
       const opcode = block.opcode;
       const namespace = opcode.split("_")[0];
-      const extension = declaredExtensions.find((name) =>
-        opcode.startsWith(`${name}_`),
-      );
+      const extension =
+        namespace === "pen" || opcode.startsWith("argument_reporter_")
+          ? null
+          : declaredExtensions.find((name) => opcode.startsWith(`${name}_`));
       let category;
       if (extension) {
         category = "Extensions";
@@ -66,7 +64,11 @@ export function inspectProject(data, file, archive) {
       else if (namespace === "sound") category = "Sound";
       else if (opcode.startsWith("data_list")) category = "Lists";
       else if (namespace === "data") category = "Variables";
-      else if (namespace === "procedures") category = "My Blocks";
+      else if (
+        namespace === "procedures" ||
+        opcode.startsWith("argument_reporter_")
+      )
+        category = "My Blocks";
       else if (namespace === "pen") category = "Pen";
       else category = "Other";
       categories.set(category, (categories.get(category) ?? 0) + 1);
@@ -77,8 +79,8 @@ export function inspectProject(data, file, archive) {
       name: target.name || (target.isStage ? "Stage" : "Sprite"),
       isStage: Boolean(target.isStage),
       currentCostume: target.costumes?.[target.currentCostume] ?? null,
-      blocks: allBlocks.filter((block) => !block.shadow).length,
-      scripts: allBlocks.filter((block) => !block.parent).length,
+      blocks: blocks.length,
+      scripts: blocks.filter((block) => !block.parent).length,
       categories,
       variables: Object.keys(target.variables ?? {}).length,
       lists: Object.keys(target.lists ?? {}).length,
@@ -201,17 +203,9 @@ export function inspectProject(data, file, archive) {
     data,
     archive,
     hasArchive: Boolean(archive),
-    blocks: blockStores.reduce(
-      (sum, store) =>
-        sum + Object.values(store).filter((block) => !block.shadow).length,
-      0,
-    ),
-    scripts: blockStores.reduce(
-      (sum, store) =>
-        sum + Object.values(store).filter((block) => !block.parent).length,
-      0,
-    ),
-    sprites: blockStores.length - 1,
+    blocks: targetStats.reduce((sum, target) => sum + target.blocks, 0),
+    scripts: targetStats.reduce((sum, target) => sum + target.scripts, 0),
+    sprites: targetStats.filter((target) => !target.isStage).length,
     targets: targetStats,
     targetStats,
     costumes: targetStats.reduce((sum, target) => sum + target.costumes, 0),

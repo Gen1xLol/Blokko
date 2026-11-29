@@ -333,7 +333,10 @@ function decodeDataUri(value, limit) {
 }
 
 function isRestrictedHost(hostname) {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const host = hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.$/, "");
   if (
     host === "localhost" ||
     host.endsWith(".localhost") ||
@@ -383,7 +386,7 @@ function isRestrictedHost(hostname) {
   return (
     !isInPrefix([0x2000], 3) ||
     isInPrefix([0x2001, 0x0db8], 32) ||
-    isInPrefix([0x2001], 23) ||
+    isInPrefix([0x2001, 0], 23) ||
     isInPrefix([0x2002], 16) ||
     isInPrefix([0x0064, 0xff9b, 0x0001], 48) ||
     isInPrefix([0x0064, 0xff9b], 96)

@@ -1,71 +1,9 @@
-import lameUrl from "lamejs/lame.all.js?url";
-
-let encoderPromise;
-
-export async function convertWav(
+export function decodeWav(
   bytes,
   expectedSamples = 0,
-  bitrate = 192,
   fallbackSampleRate = 0,
+  { lenient = false } = {},
 ) {
-  const AudioContextType = window.AudioContext || window.webkitAudioContext;
-  const OfflineAudioContextType =
-    window.OfflineAudioContext || window.webkitOfflineAudioContext;
-  if (!AudioContextType || !OfflineAudioContextType)
-    throw new Error("audio conversion is not supported in this browser (boo!)");
-  const context = new AudioContextType();
-  try {
-    const sampleRate = 44100;
-    const decoded = decodeWav(bytes, expectedSamples, fallbackSampleRate);
-    const decodedCount =
-      expectedSamples > 0
-        ? Math.min(expectedSamples, decoded.sampleCount)
-        : decoded.sampleCount;
-    const sourceBuffer = context.createBuffer(
-      decoded.channels.length,
-      decodedCount,
-      decoded.sampleRate,
-    );
-    decoded.channels.forEach((channel, index) =>
-      sourceBuffer.copyToChannel(channel.subarray(0, decodedCount), index),
-    );
-    const offline = new OfflineAudioContextType(
-      2,
-      Math.ceil((decodedCount / decoded.sampleRate) * sampleRate),
-      sampleRate,
-    );
-    const source = offline.createBufferSource();
-    source.buffer = sourceBuffer;
-    source.connect(offline.destination);
-    source.start(0);
-    const stereo = await offline.startRendering();
-    const lamejs = await loadEncoder();
-    const encoder = new lamejs.Mp3Encoder(2, sampleRate, bitrate);
-    const left = toInt16(stereo.getChannelData(0));
-    const right = toInt16(stereo.getChannelData(1));
-    const chunks = [];
-    for (let offset = 0; offset < left.length; offset += 1152) {
-      const part = encoder.encodeBuffer(
-        left.subarray(offset, offset + 1152),
-        right.subarray(offset, offset + 1152),
-      );
-      if (part.length) chunks.push(new Uint8Array(part));
-    }
-    const tail = encoder.flush();
-    if (tail.length) chunks.push(new Uint8Array(tail));
-    if (!chunks.length)
-      throw new Error("this WAV file contains no audio samples");
-    return {
-      bytes: new Blob(chunks, { type: "audio/mpeg" }),
-      sampleRate,
-      sampleCount: left.length,
-    };
-  } finally {
-    await context.close();
-  }
-}
-
-export function decodeWav(bytes, expectedSamples = 0, fallbackSampleRate = 0) {
   const view = new DataView(bytes);
   if (view.byteLength < 12 || readFourCC(view, 8) !== "WAVE") {
     const container = view.byteLength >= 4 ? readFourCC(view, 0) : "";
@@ -94,8 +32,11 @@ export function decodeWav(bytes, expectedSamples = 0, fallbackSampleRate = 0) {
     }
     if (rf64 && size === 0xffffffff && id === "data" && rf64DataLength !== null)
       size = rf64DataLength;
-    if (size > view.byteLength - start) {
-      if (id === "data" && rf64 && rf64DataLength === null)
+    const availableSize = view.byteLength - start;
+    if (id === "data" && lenient && (size === 0 || size > availableSize))
+      size = availableSize;
+    if (size > availableSize) {
+      if (id === "data" && rf64 && rf64DataLength === null && !lenient)
         throw new Error("this RF64 file is missing its data size header");
       throw new Error("this WAV file is incomplete or damaged");
     }
@@ -334,10 +275,7 @@ function decodeMsAdpcm(bytes, format) {
     }
     while (cursor < blockEnd) {
       const packed = bytes[cursor++];
-      const nibbles =
-        format.channels === 1
-          ? [packed >> 4, packed & 15]
-          : [packed >> 4, packed & 15];
+      const nibbles = [packed >> 4, packed & 15];
       for (let channel = 0; channel < format.channels; channel++) {
         let nibble = nibbles[channel];
         if (nibble & 8) nibble -= 16;
@@ -490,28 +428,3 @@ function imaSample(
   return predictors[channel];
 }
 
-function loadEncoder() {
-  if (window.lamejs?.Mp3Encoder) return Promise.resolve(window.lamejs);
-  if (!encoderPromise)
-    encoderPromise = new Promise((resolve, reject) => {
-      const script = document.createElement("script");
-      script.src = lameUrl;
-      script.onload = () =>
-        window.lamejs?.Mp3Encoder
-          ? resolve(window.lamejs)
-          : reject(new Error("couldn't load the MP3 encoder"));
-      script.onerror = () =>
-        reject(new Error("couldn't load the MP3 encoder script"));
-      document.head.appendChild(script);
-    });
-  return encoderPromise;
-}
-
-function toInt16(samples) {
-  const output = new Int16Array(samples.length);
-  for (let index = 0; index < samples.length; index++) {
-    const sample = Math.max(-1, Math.min(1, samples[index]));
-    output[index] = sample < 0 ? sample * 32768 : sample * 32767;
-  }
-  return output;
-}

@@ -30,16 +30,8 @@ function getRangeIndex(count) {
   return 3;
 }
 
-function pickFromRandomizedPool(pool) {
-  const shuffled = [...pool];
-  for (let index = shuffled.length - 1; index > 0; index--) {
-    const randomIndex = Math.floor(Math.random() * (index + 1));
-    [shuffled[index], shuffled[randomIndex]] = [
-      shuffled[randomIndex],
-      shuffled[index],
-    ];
-  }
-  return shuffled[0];
+function pickRandomItem(pool) {
+  return pool[Math.floor(Math.random() * pool.length)];
 }
 
 export function getStatDetail(type, count) {
@@ -48,7 +40,5 @@ export function getStatDetail(type, count) {
     throw new RangeError(`Invalid statistic count: ${count}`);
   const pool = detailPools[type]?.[getRangeIndex(numericCount)];
   if (!pool) throw new RangeError(`unknown statistic detail type - ${type}`);
-  return pickFromRandomizedPool(pool);
+  return pickRandomItem(pool);
 }
-
-window.detailPools = detailPools;

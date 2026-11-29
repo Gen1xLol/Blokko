@@ -11,20 +11,24 @@ const storedExtensions = new Set([
   "woff2",
 ]);
 
-export async function deflatedSize(data) {
+export async function deflatedSize(data, sizer = measureDeflatedSize) {
   let bytes;
   if (typeof data === "string") bytes = new TextEncoder().encode(data);
   else if (data instanceof ArrayBuffer) bytes = new Uint8Array(data);
   else bytes = data;
-  if (typeof CompressionStream !== "function") return bytes.byteLength;
-  try {
-    const stream = new Blob([bytes])
-      .stream()
-      .pipeThrough(new CompressionStream("deflate-raw"));
-    return (await new Response(stream).arrayBuffer()).byteLength;
-  } catch {
-    return bytes.byteLength;
-  }
+  const size = await sizer(bytes);
+  if (!Number.isSafeInteger(size) || size < 0)
+    throw new RangeError("the compressed size sizer returned an invalid size");
+  return size;
+}
+
+async function measureDeflatedSize(bytes) {
+  if (typeof CompressionStream !== "function")
+    throw new Error("this browser cannot measure deflated size");
+  const stream = new Blob([bytes])
+    .stream()
+    .pipeThrough(new CompressionStream("deflate-raw"));
+  return (await new Response(stream).arrayBuffer()).byteLength;
 }
 
 export function getBlockIdStats(data) {
@@ -167,23 +171,46 @@ export function findJunkEntries(archive) {
     .map((entry) => entry.name);
 }
 
-function isReferenced(name, projectText) {
-  const base = name.slice(name.lastIndexOf("/") + 1);
-  if (projectText.includes(base)) return true;
-  const dot = base.lastIndexOf(".");
-  return dot > 0 && projectText.includes(`"${base.slice(0, dot)}"`);
+function collectReferencedNames(projectData, projectText) {
+  const referencedNames = new Set();
+  const addName = (name) => {
+    if (typeof name !== "string") return;
+    referencedNames.add(name);
+    referencedNames.add(name.slice(name.lastIndexOf("/") + 1));
+  };
+  const addAsset = (asset) => {
+    addName(asset?.md5ext);
+    if (
+      typeof asset?.assetId === "string" &&
+      typeof asset?.dataFormat === "string"
+    )
+      addName(`${asset.assetId}.${asset.dataFormat}`);
+  };
+  for (const target of projectData?.targets ?? [])
+    for (const asset of [...(target.costumes ?? []), ...(target.sounds ?? [])])
+      addAsset(asset);
+  for (const font of projectData?.customFonts ?? []) addAsset(font);
+  for (const match of projectText.matchAll(/"((?:\\.|[^"\\])*)"/g))
+    addName(match[1]);
+  return referencedNames;
 }
 
-export function findUnreferencedEntries(archive, projectText) {
+export function findUnreferencedEntries(archive, projectText, projectData) {
+  const referencedNames = collectReferencedNames(projectData, projectText);
   return Object.values(archive.files)
-    .filter(
-      (entry) =>
-        !entry.dir &&
-        entry.name !== "project.json" &&
-        entry.name.toLowerCase() !== "blokko.json" &&
-        !isJunkEntry(entry.name) &&
-        !isReferenced(entry.name, projectText),
-    )
+    .filter((entry) => {
+      if (
+        entry.dir ||
+        entry.name === "project.json" ||
+        entry.name.toLowerCase() === "blokko.json" ||
+        isJunkEntry(entry.name)
+      )
+        return false;
+      const base = entry.name.slice(entry.name.lastIndexOf("/") + 1);
+      if (referencedNames.has(base)) return false;
+      const dot = base.lastIndexOf(".");
+      return !(dot > 0 && referencedNames.has(base.slice(0, dot)));
+    })
     .map((entry) => entry.name);
 }
 

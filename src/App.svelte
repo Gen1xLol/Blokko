@@ -259,8 +259,8 @@
           key: "unreferenced",
           label: "Remove unused files",
           detail: availability.unreferenced
-            ? `Deletes ${plural(optimizable.unreferenced, "file")} that nothing in the project points to, including extra files added by other tools.`
-            : "Every file is used by the project.",
+            ? `Heuristically deletes ${plural(optimizable.unreferenced, "file")} that nothing in the project appears to reference, including extra files added by other tools.`
+            : "No unreferenced files were found by the heuristic check.",
         },
         {
           key: "maxCompression",

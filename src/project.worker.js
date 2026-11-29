@@ -133,7 +133,7 @@ self.onmessage = async (event) => {
         (asset) => asset.available && /\.(ttf|otf)$/i.test(asset.filename),
       ).length,
       junk: findJunkEntries(archive).length,
-      unreferenced: findUnreferencedEntries(archive, projectText).length,
+      unreferenced: findUnreferencedEntries(archive, projectText, data).length,
     };
     const { archive: ignoredArchive, file: ignoredFile, ...project } = analyzed;
     progress(100, "Project ready");

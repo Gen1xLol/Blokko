@@ -29,10 +29,18 @@ const minFontSavings = 0.05;
 self.onmessage = async ({ data: request }) => {
   if (request.type !== "convert") return;
   const { id, file, options } = request;
+  const includeReceipt = request.includeReceipt !== false;
+  const optimizedAt = request.optimizedAt ?? Date.now();
   const progress = (value, status, itemProgress = null) =>
     self.postMessage({ type: "progress", id, value, status, itemProgress });
 
   try {
+    if (
+      request.optimizedAt !== undefined &&
+      (!Number.isFinite(request.optimizedAt) ||
+        !Number.isFinite(new Date(request.optimizedAt).getTime()))
+    )
+      throw new Error("the optimization timestamp must be a finite number");
     progress(1, "Reading the project archive...");
     const fileBuffer = await readFile(file, (loaded, total) =>
       progress(
@@ -88,7 +96,7 @@ self.onmessage = async ({ data: request }) => {
       progress(12, "Removing unused files...");
       const removed = await removeEntries(
         archive,
-        findUnreferencedEntries(archive, projectText),
+        findUnreferencedEntries(archive, projectText, projectData),
       );
       steps.push({
         label: "Removed unused files",
@@ -159,7 +167,9 @@ self.onmessage = async ({ data: request }) => {
         });
     }
 
-    archive.file("project.json", JSON.stringify(projectData));
+    archive.file("project.json", JSON.stringify(projectData), {
+      date: projectEntry.date,
+    });
 
     let baselineSize = null;
     let packagingStart = 90;
@@ -202,7 +212,7 @@ self.onmessage = async ({ data: request }) => {
     const metadata = {
       format: "blokko.optimization",
       version: 1,
-      optimizedAt: Date.now(),
+      optimizedAt,
       originalBytes: file.size,
       optimizedPayloadBytes: optimizedBlob.size,
       savedPayloadBytes: file.size - optimizedBlob.size,
@@ -212,17 +222,25 @@ self.onmessage = async ({ data: request }) => {
       options: { ...options },
       steps: steps.map((step) => ({ ...step })),
     };
-    progress(98, "Writing optimization details...");
-    archive.file("blokko.json", JSON.stringify(metadata));
-    const blob = await archive.generateAsync(
-      {
-        type: "blob",
-        compression: "DEFLATE",
-        compressionOptions: { level: options.maxCompression ? 9 : 6 },
-      },
-      (metadata) =>
-        progress(98 + metadata.percent * 0.02, "Saving optimization details..."),
-    );
+    let blob = optimizedBlob;
+    if (includeReceipt) {
+      progress(98, "Writing optimization details...");
+      archive.file("blokko.json", JSON.stringify(metadata), {
+        date: new Date(optimizedAt),
+      });
+      blob = await archive.generateAsync(
+        {
+          type: "blob",
+          compression: "DEFLATE",
+          compressionOptions: { level: options.maxCompression ? 9 : 6 },
+        },
+        (metadata) =>
+          progress(
+            98 + metadata.percent * 0.02,
+            "Saving optimization details...",
+          ),
+      );
+    }
     progress(100, "Optimization complete");
     self.postMessage({ type: "complete", id, blob, steps, metadata });
   } catch (error) {
@@ -346,7 +364,9 @@ async function convertSounds(sounds, kind, archive, bitrate, tracker) {
       const expectedSamples = kind === "WAV" ? (first.sampleCount ?? 0) : 0;
       const decoded =
         kind === "WAV"
-          ? decodeWav(input, expectedSamples, first.rate ?? 0)
+          ? decodeWav(input, expectedSamples, first.rate ?? 0, {
+              lenient: true,
+            })
           : await decodeOgg(input);
       const output = await convertAudio(
         decoded,
@@ -359,7 +379,10 @@ async function convertSounds(sounds, kind, archive, bitrate, tracker) {
       if (output.bytes.size > cost * (1 - minSavings)) kept++;
       else {
         const filename = `${asset.filename.replace(/\.[^.]+$/, "")}.mp3`;
-        archive.file(filename, output.bytes);
+        archive.file(filename, output.bytes, {
+          date: asset.entry.date,
+          createFolders: false,
+        });
         archive.remove(asset.entry.name);
         for (const item of asset.items) {
           item.dataFormat = "mp3";
@@ -395,7 +418,10 @@ async function stripSoundTags(mp3s, archive, tracker) {
       const bytes = new Uint8Array(await asset.entry.async("arraybuffer"));
       const output = stripMp3Metadata(bytes);
       if (output.byteLength < bytes.byteLength) {
-        archive.file(asset.entry.name, output);
+        archive.file(asset.entry.name, output, {
+          date: asset.entry.date,
+          createFolders: false,
+        });
         saved += bytes.byteLength - output.byteLength;
         stripped++;
       }
@@ -471,7 +497,10 @@ async function processImages(pngs, svgs, archive, options, stage, tracker) {
       const archiveName = isJpg
         ? asset.entry.name.replace(/\.[^.]+$/, ".jpg")
         : asset.entry.name;
-      archive.file(archiveName, converted.bytes);
+      archive.file(archiveName, converted.bytes, {
+        date: asset.entry.date,
+        createFolders: false,
+      });
       if (archiveName !== asset.entry.name) archive.remove(asset.entry.name);
       for (const item of asset.items) {
         if (isJpg) {
@@ -529,7 +558,11 @@ async function processImages(pngs, svgs, archive, options, stage, tracker) {
           text = optimised;
         }
       }
-      if (text !== original) archive.file(asset.entry.name, text);
+      if (text !== original)
+        archive.file(asset.entry.name, text, {
+          date: asset.entry.date,
+          createFolders: false,
+        });
     } catch {
       if (options.svg) result.svgFailed++;
       else result.failed++;
@@ -553,7 +586,10 @@ async function convertFonts(fonts, archive, tracker) {
       if (output.byteLength > cost * (1 - minFontSavings)) kept++;
       else {
         const filename = group.filename.replace(/\.[^.]+$/, ".woff2");
-        archive.file(filename, output);
+        archive.file(filename, output, {
+          date: group.entry.date,
+          createFolders: false,
+        });
         archive.remove(group.entry.name);
         for (const font of group.items) font.md5ext = filename;
         saved += cost - output.byteLength;
@@ -723,7 +759,7 @@ function toStereo(values) {
     rightWeight += 0.5;
   }
   for (let index = 4; index < values.length; index++) {
-    const weight = index % 2 === 0 ? 0.707 : 0.707;
+    const weight = 0.707;
     if (index % 2 === 0) {
       left += values[index] * weight;
       leftWeight += weight;
