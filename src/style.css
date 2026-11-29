@@ -207,6 +207,12 @@ main > * {
   width: 100%;
 }
 
+.url-import-progress {
+  display: grid;
+  gap: 0.5rem;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
 .url-import-error {
   color: var(--md-sys-color-error);
 }

@@ -6,7 +6,7 @@
   } from "./extensions.js";
   import { getStatDetail } from "./stat-details.js";
   import JSZip from "jszip";
-  import { protobufToPMP } from "pmp-protobuf";
+  import { protobufToJson, protobufToPMP } from "pmp-protobuf";
   // crime against svelte:
   import "@material/web/button/filled-button.js";
   import "@material/web/button/filled-tonal-button.js";
@@ -102,6 +102,12 @@
   let sidebarDrag = null;
   let loading = $state(false);
   let importingUrl = $state(false);
+  let urlImportProgress = $state({
+    value: 0,
+    status: "Downloading project data...",
+    receivedBytes: 0,
+    totalBytes: null,
+  });
   let projectUrl = $state("");
   let urlDialog = $state(null);
   let animatedUrlPlaceholder = $state(urlsExamples[0]);
@@ -813,6 +819,12 @@
     if (importingUrl || !projectUrl.trim()) return;
     importingUrl = true;
     error = "";
+    urlImportProgress = {
+      value: 0,
+      status: "Downloading project data...",
+      receivedBytes: 0,
+      totalBytes: null,
+    };
     try {
       const url = new URL(projectUrl.trim());
       if (url.protocol !== "https:") throw new Error("use an HTTPS project URL");
@@ -826,15 +838,20 @@
         ? url.pathname.match(/^\/(\d+)\/?$/)?.[1]
         : undefined;
       let file;
+      let projectTitle;
       let sourcePlatform;
       if (scratch) {
         sourcePlatform = "Scratch";
-        file = await fetchScratchProject(scratch);
+        const fetchedProject = await fetchScratchProject(scratch);
+        file = fetchedProject.file;
+        projectTitle = fetchedProject.title;
       } else if (PMstudio || PMprojects) {
         sourcePlatform = "PenguinMod";
-        file = await fetchPenguinModProject(PMstudio || PMprojects);
+        const fetchedProject = await fetchPenguinModProject(PMstudio || PMprojects);
+        file = fetchedProject.file;
+        projectTitle = fetchedProject.title;
       } else throw new Error("enter a valid Scratch or PenguinMod project URL");
-      const projectLoading = loadProject(file, sourcePlatform);
+      const projectLoading = loadProject(file, sourcePlatform, projectTitle);
       await tick();
       void urlDialog?.close();
       await projectLoading;
@@ -869,6 +886,117 @@
 
   function handleUrlDialogCancel(event) {
     if (importingUrl) event.preventDefault();
+  }
+
+  function createUrlProgressTracker() {
+    let completedDataRequests = 0;
+    let completedAssets = 0;
+    let totalAssets = null;
+    let receivedBytes = 0;
+    let phase = "project";
+    const requests = new Map();
+
+    function update() {
+      const requestValues = [...requests.values()];
+      const currentRequests = requestValues.filter((request) =>
+        phase === "assets" ? request.isAsset : !request.isAsset,
+      );
+      const completedCurrentRequests =
+        phase === "assets" ? completedAssets : completedDataRequests;
+      const totalCurrentRequests = phase === "assets" ? totalAssets : 2;
+      const partialRequests = currentRequests.reduce((sum, request) => {
+        if (request.completed || request.totalBytes === null) return sum;
+        if (request.totalBytes === 0) return sum;
+        return sum + Math.min(1, request.loadedBytes / request.totalBytes);
+      }, 0);
+      const expectedRequestCount = totalAssets === null ? 2 : 2 + totalAssets;
+      const hasCompleteByteTotals =
+        requestValues.length === expectedRequestCount &&
+        requestValues.every((request) => request.totalBytes !== null);
+      const totalBytes = hasCompleteByteTotals
+        ? requestValues.reduce((sum, request) => sum + request.totalBytes, 0)
+        : null;
+      urlImportProgress = {
+        value:
+          totalCurrentRequests === 0
+            ? 1
+            : Math.min(
+                1,
+                (completedCurrentRequests + partialRequests) /
+                  totalCurrentRequests,
+              ),
+        status:
+          phase === "assets"
+            ? `Downloading assets (${completedAssets} of ${totalAssets})...`
+            : `Downloading project data (${completedDataRequests} of 2 requests)...`,
+        receivedBytes,
+        totalBytes,
+      };
+    }
+
+    return {
+      begin(id, isAsset) {
+        requests.set(id, {
+          loadedBytes: 0,
+          totalBytes: null,
+          completed: false,
+          isAsset,
+        });
+        update();
+      },
+      report(id, loadedBytes, totalBytes) {
+        const request = requests.get(id);
+        if (!request) return;
+        receivedBytes += loadedBytes - request.loadedBytes;
+        request.loadedBytes = loadedBytes;
+        if (totalBytes !== null) request.totalBytes = totalBytes;
+        update();
+      },
+      complete(id, isAsset = false) {
+        const request = requests.get(id);
+        if (request) request.completed = true;
+        if (isAsset) completedAssets++;
+        else completedDataRequests++;
+        update();
+      },
+      setAssetCount(count) {
+        totalAssets = count;
+        phase = "assets";
+        update();
+      },
+    };
+  }
+
+  async function fetchUrlBytes(url, tracker, id, errorMessage, isAsset = false) {
+    tracker.begin(id, isAsset);
+    return new Promise((resolve, reject) => {
+      const request = new XMLHttpRequest();
+      request.open("GET", url);
+      request.responseType = "arraybuffer";
+      request.onprogress = (event) => {
+        tracker.report(
+          id,
+          event.loaded,
+          event.lengthComputable ? event.total : null,
+        );
+      };
+      request.onload = (event) => {
+        if (request.status < 200 || request.status >= 300) {
+          reject(new Error(errorMessage));
+          return;
+        }
+        tracker.report(
+          id,
+          event.loaded,
+          event.lengthComputable ? event.total : null,
+        );
+        tracker.complete(id, isAsset);
+        resolve(new Uint8Array(request.response ?? new ArrayBuffer(0)));
+      };
+      request.onerror = () => reject(new Error(errorMessage));
+      request.onabort = () => reject(new Error("download was cancelled"));
+      request.send();
+    });
   }
 
   function startUrlPlaceholderAnimation() {
@@ -937,59 +1065,117 @@
   }
 
   async function fetchScratchProject(projectId) {
-    const metadataResponse = await fetch(`https://trampoline.turbowarp.org/api/projects/${projectId}`);
-    if (!metadataResponse.ok) throw new Error("couldn't find that Scratch project");
-    const metadata = await metadataResponse.json();
+    const tracker = createUrlProgressTracker();
+    const metadataBytes = await fetchUrlBytes(
+      `https://trampoline.turbowarp.org/api/projects/${projectId}`,
+      tracker,
+      "metadata",
+      "couldn't find that Scratch project",
+    );
+    const metadata = JSON.parse(new TextDecoder().decode(metadataBytes));
     if (!metadata.project_token) throw new Error("Scratch did not provide a project token");
-    const projectResponse = await fetch(`https://projects.scratch.mit.edu/${projectId}?token=${encodeURIComponent(metadata.project_token)}`);
-    if (!projectResponse.ok) throw new Error("couldn't download the Scratch project data");
-    const projectText = await projectResponse.text();
+    const projectBytes = await fetchUrlBytes(
+      `https://projects.scratch.mit.edu/${projectId}?token=${encodeURIComponent(metadata.project_token)}`,
+      tracker,
+      "project",
+      "couldn't download the Scratch project data",
+    );
+    const projectText = new TextDecoder().decode(projectBytes);
     const data = JSON.parse(projectText);
     const assets = new Set();
     for (const target of data.targets ?? [])
       for (const item of [...(target.costumes ?? []), ...(target.sounds ?? [])])
         if (item.md5ext) assets.add(item.md5ext);
+    tracker.setAssetCount(assets.size);
     const archive = new JSZip();
     archive.file("project.json", projectText);
-    await Promise.all([...assets].map(async (asset) => {
-      const response = await fetch(`https://assets.scratch.mit.edu/internalapi/asset/${encodeURIComponent(asset)}/get/`);
-      if (!response.ok) throw new Error(`couldn't download Scratch asset ${asset}`);
-      archive.file(asset, await response.arrayBuffer());
-    }));
+    await Promise.all(
+      [...assets].map(async (asset) => {
+        const bytes = await fetchUrlBytes(
+          `https://assets.scratch.mit.edu/internalapi/asset/${encodeURIComponent(asset)}/get/`,
+          tracker,
+          `asset:${asset}`,
+          `couldn't download Scratch asset ${asset}`,
+          true,
+        );
+        archive.file(asset, bytes.buffer);
+      }),
+    );
     const blob = await archive.generateAsync({
       type: "blob",
       compression: "DEFLATE",
       compressionOptions: { level: 6 },
     });
-    return new File([blob], `${makeSafeProjectName(metadata.title, projectId)}.sb3`, { type: "application/zip" });
+    return {
+      file: new File([blob], `${makeSafeProjectName(metadata.title, projectId)}.sb3`, { type: "application/zip" }),
+      title:
+        typeof metadata.title === "string" && metadata.title
+          ? metadata.title
+          : projectId,
+    };
   }
 
   async function fetchPenguinModProject(projectId) {
+    const tracker = createUrlProgressTracker();
     const endpoint = "https://projects.penguinmod.com/api/v1/projects/getproject";
-    const [metadataResponse, protobufResponse, assetsResponse] = await Promise.all([
-      fetch(`${endpoint}?projectID=${encodeURIComponent(projectId)}&requestType=metadata`),
-      fetch(`${endpoint}?requestType=protobuf&projectID=${encodeURIComponent(projectId)}`),
-      fetch(`${endpoint}?requestType=assets&projectID=${encodeURIComponent(projectId)}`),
+    const [metadataBytes, protobuf] = await Promise.all([
+      fetchUrlBytes(
+        `${endpoint}?projectID=${encodeURIComponent(projectId)}&requestType=metadata`,
+        tracker,
+        "metadata",
+        "couldn't download the PenguinMod project",
+      ),
+      fetchUrlBytes(
+        `${endpoint}?requestType=protobuf&projectID=${encodeURIComponent(projectId)}`,
+        tracker,
+        "protobuf",
+        "couldn't download the PenguinMod project",
+      ),
     ]);
-    if (!metadataResponse.ok || !protobufResponse.ok || !assetsResponse.ok)
-      throw new Error("couldn't download the PenguinMod project");
-    const [metadata, protobuf, assets] = await Promise.all([
-      metadataResponse.json(),
-      protobufResponse.arrayBuffer(),
-      assetsResponse.json(),
-    ]);
-    const pmpAssets = assets.flatMap((asset) => {
-      if (!asset?.id || !Array.isArray(asset.buffer?.data)) return [];
-      return [{ id: asset.id, buffer: new Uint8Array(asset.buffer.data).buffer }];
-    });
-    const pmp = await protobufToPMP(new Uint8Array(protobuf), pmpAssets);
+    const metadata = JSON.parse(new TextDecoder().decode(metadataBytes));
+    const projectData = protobufToJson(protobuf);
+    const filenames = new Set();
+    for (const target of projectData.targets ?? []) {
+      for (const asset of [...(target.costumes ?? []), ...(target.sounds ?? [])]) {
+        const filename =
+          asset.md5ext ||
+          (asset.assetId && asset.dataFormat
+            ? `${asset.assetId}.${asset.dataFormat}`
+            : "");
+        if (filename) filenames.add(filename);
+      }
+    }
+    for (const font of projectData.customFonts ?? []) {
+      if (typeof font?.md5ext === "string" && font.md5ext)
+        filenames.add(font.md5ext);
+    }
+    tracker.setAssetCount(filenames.size);
+    const pmpAssets = await Promise.all(
+      [...filenames].map(async (filename) => {
+        const bytes = await fetchUrlBytes(
+          `https://asset-cdn.penguinmod.com/file/penguinmod-warm-tier-s2-cf/${encodeURIComponent(projectId)}_${encodeURIComponent(filename)}`,
+          tracker,
+          `asset:${filename}`,
+          `couldn't download PenguinMod asset ${filename}`,
+          true,
+        );
+        return { id: filename, buffer: bytes.buffer };
+      }),
+    );
+    const pmp = await protobufToPMP(protobuf, pmpAssets);
     const pmpArchive = await JSZip.loadAsync(pmp);
     const pmpBlob = await pmpArchive.generateAsync({
       type: "blob",
       compression: "DEFLATE",
       compressionOptions: { level: 6 },
     });
-    return new File([pmpBlob], `${makeSafeProjectName(metadata.title, projectId)}.pmp`, { type: "application/zip" });
+    return {
+      file: new File([pmpBlob], `${makeSafeProjectName(metadata.title, projectId)}.pmp`, { type: "application/zip" }),
+      title:
+        typeof metadata.title === "string" && metadata.title
+          ? metadata.title
+          : projectId,
+    };
   }
 
   function makeSafeProjectName(title, fallback) {
@@ -999,7 +1185,7 @@
       .replace(/[. ]+$/g, "") || fallback;
   }
 
-  async function loadProject(file, sourcePlatform = "") {
+  async function loadProject(file, sourcePlatform = "", displayName = "") {
     if (!file || converting) return;
     const loadId = ++activeLoadId;
     cancelActiveLoad?.();
@@ -1037,6 +1223,7 @@
       if (loadId !== activeLoadId) return;
       const analyzed = {
         ...result.project,
+        name: displayName || result.project.name,
         platform: sourcePlatform || (extension === "pmp" ? "PenguinMod" : result.project.platform),
         file,
         spriteColors: result.spriteColors,
@@ -1054,7 +1241,7 @@
       );
       activeChart = "Categories";
       search = "";
-      showToast(`Opened ${file.name}`);
+      showToast(`Opened ${displayName || file.name}`);
     } catch (exception) {
       if (loadId === activeLoadId)
         error = exception.message || "couldn't read this project file";
@@ -1272,6 +1459,27 @@
       oninput={(event) => (projectUrl = event.currentTarget.value)}
       required
     ></md-outlined-text-field>
+    {#if importingUrl}
+      <div class="url-import-progress" role="status" aria-live="polite">
+        <div class="progress-row">
+          <md-linear-progress
+            value={urlImportProgress.value}
+            aria-label="Project download progress"
+          ></md-linear-progress>
+          <strong class="progress-label md-typescale-label-large">
+            {Math.round(urlImportProgress.value * 100)}%
+          </strong>
+        </div>
+        <span class="md-typescale-body-small">
+          {urlImportProgress.status}
+          · {formatExactBytes(urlImportProgress.receivedBytes)}
+          {#if urlImportProgress.totalBytes !== null}
+            / {formatExactBytes(urlImportProgress.totalBytes)}
+          {/if}
+          received
+        </span>
+      </div>
+    {/if}
     {#if error}<p class="url-import-error" role="alert">{error}</p>{/if}
     <span class="format-hint md-typescale-body-small">We support both Scratch and PenguinMod project URLs :D</span>
   </form>
