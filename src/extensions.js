@@ -92,6 +92,8 @@ async function lookUpExtensionSource({
     status: "unavailable",
     reason,
   };
+  // vercel SharkPool gallery is down, replace it with the working version
+  sourceUrl = sourceUrl.replace("https://sharkpools-extensions.vercel.app/", "https://sharkpool-sp.github.io/SharkPools-Extensions/")
   try {
     if (isDataUri(sourceUrl)) {
       const source = decodeDataUri(sourceUrl, 2_000_000);

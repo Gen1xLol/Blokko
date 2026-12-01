@@ -1233,7 +1233,7 @@
       const analyzed = {
         ...result.project,
         name: displayName || result.project.name,
-        platform: result.project.platform,
+        platform: extension === "pmp" ? "PenguinMod" : result.project.platform,
         file,
         spriteColors: result.spriteColors,
       };
@@ -1269,6 +1269,7 @@
     const lookupId = ++extensionLookupId;
     extensionLookupBusy = true;
     const vmSource =
+      project.extension.toLowerCase() === "pmp" ||
       project.platform === "PenguinMod"
         ? "penguinmod"
         : project.platform === "TurboWarp"
