@@ -1253,10 +1253,13 @@
       spriteColors = result.spriteColors ?? {};
       animateStats(analyzed);
       project = analyzed;
-      void loadExtensionMetadata(
+      loadStatus = "Loading extension metadata...";
+      loadProgress = 100;
+      await loadExtensionMetadata(
         analyzed.extensions,
         analyzed.data.extensionURLs ?? {},
       );
+      if (loadId !== activeLoadId) return;
       activeChart = "Categories";
       search = "";
       showToast(`Opened ${displayName || file.name}`);
@@ -1289,14 +1292,25 @@
       extensionURLs,
       vmSource,
     );
-    const results = await lookUpExtensionMetadata(
-      extensionIds,
-      extensionURLs,
-      vmSource,
-    );
-    if (lookupId !== extensionLookupId) return;
-    extensionMetadata = results;
-    extensionLookupBusy = false;
+    try {
+      const results = await lookUpExtensionMetadata(
+        extensionIds,
+        extensionURLs,
+        vmSource,
+      );
+      if (lookupId !== extensionLookupId) return;
+      extensionMetadata = results;
+    } catch (exception) {
+      if (lookupId !== extensionLookupId) return;
+      const reason = exception.message || "couldn't load extension metadata";
+      extensionMetadata = extensionMetadata.map((extension) => ({
+        ...extension,
+        status: "unavailable",
+        reason,
+      }));
+    } finally {
+      if (lookupId === extensionLookupId) extensionLookupBusy = false;
+    }
   }
 
   function handleProjectDrop(event) {
