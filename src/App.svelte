@@ -980,7 +980,7 @@
     tracker.begin(id, isAsset);
     return new Promise((resolve, reject) => {
       const request = new XMLHttpRequest();
-      request.open("GET", url);
+      request.open("GET", isAsset ? url : addCacheBuster(url));
       request.responseType = "arraybuffer";
       request.onprogress = (event) => {
         tracker.report(
@@ -1006,6 +1006,15 @@
       request.onabort = () => reject(new Error("download was cancelled"));
       request.send();
     });
+  }
+
+  function addCacheBuster(url) {
+    const requestUrl = new URL(url);
+    requestUrl.searchParams.set(
+      "_",
+      `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    );
+    return requestUrl.href;
   }
 
   function startUrlPlaceholderAnimation() {
