@@ -236,3 +236,20 @@ export function inspectProject(data, file, archive) {
     blockIdStats: getBlockIdStats(data),
   };
 }
+
+export function summarizeProject(data) {
+  const info = inspectProject(data, { name: "", size: 0 }, null);
+  return {
+    platform: info.platform,
+    blocks: info.blocks,
+    scripts: info.scripts,
+    sprites: info.sprites,
+    costumes: info.costumes,
+    sounds: info.sounds,
+    variables: info.variables,
+    lists: info.lists,
+    stageSize: info.stageSize,
+    extensions: info.extensions,
+    categories: info.categories,
+  };
+}

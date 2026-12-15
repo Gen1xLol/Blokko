@@ -5,6 +5,7 @@
     lookUpExtensionMetadata,
   } from "./extensions.js";
   import { getStatDetail } from "./stat-details.js";
+import { summarizeProject } from "./project.js";
   import JSZip from "jszip";
   import { protobufToJson, protobufToPMP } from "pmp-protobuf";
   // crime against svelte:
@@ -46,6 +47,9 @@
     extensions: 0,
     media: 0,
   };
+  const numberFormatter = new Intl.NumberFormat("en-US", {
+    maximumFractionDigits: 0,
+  });
   const urlsExamples = [
     "https://scratch.mit.edu/projects/...",
     "https://studio.penguinmod.com/#...",
@@ -142,6 +146,32 @@
   let projectWorker;
   let activeLoadId = 0;
   let conversionWorker;
+
+  const browseSources = [
+    { id: "scratch", label: "Scratch" },
+    { id: "penguinmod", label: "PenguinMod" },
+  ];
+  const scratchPageSize = 16;
+  const PMapi = "https://projects.penguinmod.com/api/v1/projects";
+  let browseDialog = $state(null);
+  let browseScroller = $state(null);
+  let browseSource = $state("scratch");
+  let browseQuery = $state("");
+  let browseItems = $state([]);
+  let browseLoading = $state(false);
+  let browseDone = $state(false);
+  let browseError = $state("");
+  let browseNotice = $state("");
+  let browseOpening = $state("");
+  let browsePage = $state(0);
+  let browsePreviews = $state({});
+  let browseRequestId = 0;
+  let browseAppliedQuery = "";
+  let browseSearchTimer;
+  const activeBrowseSource = $derived(
+    browseSources.find((source) => source.id === browseSource) ??
+      browseSources[0],
+  );
 
   function startSidebarDrag(event) {
     if (event.button !== 0 || event.isPrimary === false) return;
@@ -484,6 +514,7 @@
 
   onDestroy(() => {
     stopUrlPlaceholderAnimation();
+    clearTimeout(browseSearchTimer);
     animatedStats.set(animatedStats.current, { duration: 0 });
     pieChart?.destroy();
     projectWorker?.terminate();
@@ -707,10 +738,7 @@
   }
 
   function formatNumber(value) {
-    return String(Math.round(Number(value) || 0)).replace(
-      /\B(?=(\d{3})+(?!\d))/g,
-      ".",
-    );
+    return numberFormatter.format(Math.round(Number(value) || 0));
   }
 
   function animateStats(analyzed) {
@@ -1196,6 +1224,346 @@
     };
   }
 
+  function openBrowseDialog() {
+    if (converting) return;
+    browseNotice = "";
+    void browseDialog?.show();
+    if (!browseItems.length && !browseLoading && !browseDone) resetBrowse();
+  }
+
+  function closeBrowseDialog() {
+    if (!browseOpening) void browseDialog?.close();
+  }
+
+  function handleBrowseCancel(event) {
+    if (browseOpening) event.preventDefault();
+  }
+
+  function handleBrowseTab(event) {
+    const source = browseSources[event.currentTarget.activeTabIndex];
+    if (!source || source.id === browseSource) return;
+    browseSource = source.id;
+    resetBrowse();
+  }
+
+  function handleBrowseSearchInput(event) {
+    browseQuery = event.currentTarget.value;
+    clearTimeout(browseSearchTimer);
+    browseSearchTimer = setTimeout(() => {
+      if (browseQuery.trim() !== browseAppliedQuery) resetBrowse();
+    }, 450);
+  }
+
+  function submitBrowseSearch(event) {
+    event.preventDefault();
+    resetBrowse();
+  }
+
+  function clearBrowseSearch() {
+    browseQuery = "";
+    clearTimeout(browseSearchTimer);
+    if (browseAppliedQuery) resetBrowse();
+  }
+
+  function resetBrowse() {
+    clearTimeout(browseSearchTimer);
+    browseRequestId++;
+    browseItems = [];
+    browseDone = false;
+    browseError = "";
+    browseNotice = "";
+    browseLoading = false;
+    browsePage = 0;
+    browseAppliedQuery = browseQuery.trim();
+    browseScroller?.scrollTo({ top: 0 });
+    void loadMoreProjects();
+  }
+
+  function retryBrowse() {
+    browseError = "";
+    void loadMoreProjects();
+  }
+
+  async function loadMoreProjects() {
+    if (browseLoading || browseDone || browseError) return;
+    const requestId = browseRequestId;
+    const source = browseSource;
+    const query = browseAppliedQuery;
+    const page = browsePage;
+    browseLoading = true;
+    try {
+      const result =
+        source === "scratch"
+          ? await fetchScratchListing(query, page)
+          : await fetchPenguinModListing(query, page);
+      if (requestId !== browseRequestId) return;
+      const known = new Set(browseItems.map((item) => item.key));
+      browseItems = [
+        ...browseItems,
+        ...result.items.filter((item) => !known.has(item.key)),
+      ];
+      browsePage = page + 1;
+      browseDone = result.done;
+    } catch (exception) {
+      if (requestId === browseRequestId)
+        browseError = exception.message || "couldn't load projects";
+    } finally {
+      if (requestId === browseRequestId) browseLoading = false;
+    }
+  }
+
+  function watchEnd(node) {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting))
+          void loadMoreProjects();
+      },
+      { root: node.closest(".browse-scroll"), rootMargin: "0px 0px 320px 0px" },
+    );
+    observer.observe(node);
+    return { destroy: () => observer.disconnect() };
+  }
+
+  async function fetchJson(url, errorMessage) {
+    let response;
+    try {
+      response = await fetch(url);
+    } catch {
+      throw new Error(errorMessage);
+    }
+    if (!response.ok) throw new Error(errorMessage);
+    try {
+      return await response.json();
+    } catch {
+      throw new Error(errorMessage);
+    }
+  }
+
+  async function fetchBytes(url, errorMessage) {
+    let response;
+    try {
+      response = await fetch(url);
+    } catch {
+      throw new Error(errorMessage);
+    }
+    if (!response.ok) throw new Error(errorMessage);
+    return new Uint8Array(await response.arrayBuffer());
+  }
+
+  async function fetchScratchListing(query, page) {
+    const params = new URLSearchParams({
+      limit: String(scratchPageSize),
+      offset: String(page * scratchPageSize),
+      language: "en",
+      q: query || "*",
+    });
+    const results = await fetchJson(
+      `https://www.allorigins.net/api?address=${encodeURIComponent(`https://api.scratch.mit.edu/explore/projects?${params}`)}`,
+      "couldn't load Scratch projects",
+    );
+    if (!Array.isArray(results))
+      throw new Error("Scratch sent back something unexpected");
+    return {
+      items: results.map((item) => ({
+        key: `scratch:${item.id}`,
+        source: "scratch",
+        id: String(item.id),
+        title: item.title?.trim() || String(item.id),
+        author: item.author?.username ?? "",
+        thumbnail: item.images?.["216x163"] ?? item.image ?? "",
+        views: item.stats?.views ?? null,
+        loves: item.stats?.loves ?? null,
+      })),
+      done: results.length < scratchPageSize,
+    };
+  }
+
+  async function fetchPenguinModListing(query, page) {
+    const params = new URLSearchParams({ page: String(page), query });
+    if (query) params.set("reverse", "false");
+    else params.set("type", "newest");
+    const results = await fetchJson(
+      `${PMapi}/searchprojects?${params}`,
+      "couldn't load PenguinMod projects",
+    );
+    if (!Array.isArray(results))
+      throw new Error("PenguinMod sent back something unexpected");
+    return {
+      items: results.map((item) => ({
+        key: `penguinmod:${item.id}`,
+        source: "penguinmod",
+        id: String(item.id),
+        title: item.title?.trim() || String(item.id),
+        author: item.author?.username ?? "",
+        thumbnail: `${PMapi}/getproject?projectID=${encodeURIComponent(item.id)}&requestType=thumbnail`,
+        views: item.views ?? null,
+        loves: item.loves ?? null,
+      })),
+      done: results.length === 0,
+    };
+  }
+
+  async function fetchScratchProjectData(projectId) {
+    const metadata = await fetchJson(
+      addCacheBuster(
+        `https://trampoline.turbowarp.org/api/projects/${encodeURIComponent(projectId)}`,
+      ),
+      "couldn't find that Scratch project",
+    );
+    if (!metadata.project_token)
+      throw new Error("Scratch did not provide a project token");
+    const data = await fetchJson(
+      addCacheBuster(
+        `https://projects.scratch.mit.edu/${encodeURIComponent(projectId)}?token=${encodeURIComponent(metadata.project_token)}`,
+      ),
+      "couldn't download the Scratch project data",
+    );
+    if (!Array.isArray(data.targets) || !data.targets.length)
+      throw new Error("this project uses an old format that can't be inspected");
+    return data;
+  }
+
+  async function fetchPenguinModProjectData(projectId) {
+    const protobuf = await fetchBytes(
+      addCacheBuster(
+        `${PMapi}/getproject?requestType=protobuf&projectID=${encodeURIComponent(projectId)}`,
+      ),
+      "couldn't download the PenguinMod project",
+    );
+    let data;
+    try {
+      data = protobufToJson(protobuf);
+    } catch {
+      throw new Error("couldn't read the PenguinMod project data");
+    }
+    if (!Array.isArray(data?.targets) || !data.targets.length)
+      throw new Error("this project has no data to inspect");
+    return data;
+  }
+
+  function patchPreview(key, patch) {
+    browsePreviews[key] = { ...browsePreviews[key], ...patch };
+  }
+
+  function togglePreview(item) {
+    const preview = browsePreviews[item.key];
+    if (preview) {
+      patchPreview(item.key, { open: !preview.open });
+      return;
+    }
+    patchPreview(item.key, {
+      open: true,
+      status: "loading",
+      message: "Reading the project data...",
+      search: "",
+    });
+    void loadPreview(item);
+  }
+
+  function retryPreview(item) {
+    patchPreview(item.key, {
+      status: "loading",
+      message: "Reading the project data...",
+    });
+    void loadPreview(item);
+  }
+
+  function setPreviewSearch(key, value) {
+    browsePreviews[key].search = value;
+  }
+
+  function filterPreviewExtensions(preview) {
+    const needle = (preview.search ?? "").trim().toLowerCase();
+    if (!needle) return preview.extensions;
+    return preview.extensions.filter((extension) =>
+      `${extension.name ?? ""} ${extension.id}`.toLowerCase().includes(needle),
+    );
+  }
+
+  async function loadPreview(item) {
+    try {
+      const data =
+        item.source === "scratch"
+          ? await fetchScratchProjectData(item.id)
+          : await fetchPenguinModProjectData(item.id);
+      const summary = summarizeProject(data);
+      const extensionURLs = data.extensionURLs ?? {};
+      const vmSource =
+        item.source === "penguinmod"
+          ? "penguinmod"
+          : summary.platform === "TurboWarp"
+            ? "turbowarp"
+            : "scratch";
+      const unavailable = summary.extensions.map((id) => ({
+        id,
+        name: id,
+        status: "unavailable",
+      }));
+      let extensions = unavailable;
+      if (summary.extensions.length) {
+        patchPreview(item.key, { message: "Looking up extension details..." });
+        extensions = await lookUpExtensionMetadata(
+          summary.extensions,
+          extensionURLs,
+          vmSource,
+        ).catch(() => unavailable);
+      }
+      patchPreview(item.key, { status: "ready", summary, extensions });
+    } catch (exception) {
+      patchPreview(item.key, {
+        status: "error",
+        message: exception.message || "couldn't read this project",
+      });
+    }
+  }
+
+  function previewStats(summary) {
+    return [
+      ["Blocks", formatNumber(summary.blocks)],
+      ["Scripts", formatNumber(summary.scripts)],
+      ["Sprites", formatNumber(summary.sprites)],
+      ["Costumes", formatNumber(summary.costumes)],
+      ["Sounds", formatNumber(summary.sounds)],
+      ["Variables", formatNumber(summary.variables)],
+      ["Lists", formatNumber(summary.lists)],
+      ["Stage", summary.stageSize],
+    ];
+  }
+
+  function describeMix(categories) {
+    return categories
+      .slice(0, 3)
+      .map((category) => `${category.label} ${formatNumber(category.value)}`)
+      .join(", ");
+  }
+
+  async function openBrowsedProject(item) {
+    if (browseOpening || converting) return;
+    browseOpening = item.key;
+    browseNotice = "";
+    urlImportProgress = {
+      value: 0,
+      status: "Downloading project data...",
+      receivedBytes: 0,
+      totalBytes: null,
+    };
+    try {
+      const fetched =
+        item.source === "scratch"
+          ? await fetchScratchProject(item.id)
+          : await fetchPenguinModProject(item.id);
+      const projectLoading = loadProject(fetched.file, fetched.title);
+      await tick();
+      void browseDialog?.close();
+      browseOpening = "";
+      await projectLoading;
+    } catch (exception) {
+      browseNotice = exception.message || "couldn't download this project";
+    } finally {
+      browseOpening = "";
+    }
+  }
+
   function makeSafeProjectName(title, fallback) {
     return (typeof title === "string" ? title : "")
       .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_")
@@ -1542,6 +1910,9 @@
           <md-outlined-button role="button" tabindex="-1" onkeydown={handleMaterialButtonKeydown} disabled={converting} onclick={openUrlDialog}>
             <md-icon slot="icon">link</md-icon>Open from URL
           </md-outlined-button>
+          <md-outlined-button role="button" tabindex="-1" onkeydown={handleMaterialButtonKeydown} disabled={converting} onclick={openBrowseDialog}>
+            <md-icon slot="icon">explore</md-icon>Browse projects
+          </md-outlined-button>
         </div>
       {/if}
     </header>
@@ -1566,6 +1937,286 @@
           disabled={importingUrl || !projectUrl.trim()}
           onclick={importProjectUrl}
         ><md-icon slot="icon">arrow_forward</md-icon>{importingUrl ? "Downloading..." : "Open URL"}</md-filled-button>
+      </div>
+    </md-dialog>
+
+    <md-dialog
+      bind:this={browseDialog}
+      class="browse-dialog"
+      oncancel={handleBrowseCancel}
+    >
+      <span slot="headline">Browse projects</span>
+      <div slot="content" class="browse-content">
+        <md-tabs
+          class="browse-tabs"
+          aria-label="Project source"
+          onchange={handleBrowseTab}
+        >
+          {#each browseSources as source}
+            <md-primary-tab active={browseSource === source.id}>
+              {source.label}
+            </md-primary-tab>
+          {/each}
+        </md-tabs>
+        <form class="browse-search-form" onsubmit={submitBrowseSearch}>
+          <md-outlined-text-field
+            class="browse-search"
+            label="Search projects"
+            placeholder={`Search ${activeBrowseSource.label}`}
+            value={browseQuery}
+            oninput={handleBrowseSearchInput}
+          >
+            <md-icon slot="leading-icon">search</md-icon>
+            {#if browseQuery}
+              <md-icon-button
+                slot="trailing-icon"
+                role="button"
+                tabindex="-1"
+                onkeydown={handleMaterialButtonKeydown}
+                aria-label="Clear search"
+                onclick={clearBrowseSearch}
+              >
+                <md-icon>close</md-icon>
+              </md-icon-button>
+            {/if}
+          </md-outlined-text-field>
+        </form>
+        {#if browseNotice}
+          <div class="error-message md-typescale-body-medium" role="alert">
+            <md-icon>error</md-icon>
+            <span class="error-text">{browseNotice}</span>
+            <md-icon-button
+              role="button"
+              tabindex="-1"
+              onkeydown={handleMaterialButtonKeydown}
+              aria-label="Dismiss message"
+              onclick={() => (browseNotice = "")}
+            >
+              <md-icon>close</md-icon>
+            </md-icon-button>
+          </div>
+        {/if}
+        <div class="browse-scroll" bind:this={browseScroller}>
+          {#if browseItems.length}
+            <ul class="browse-list" aria-label={`${activeBrowseSource.label} projects`}>
+              {#each browseItems as item (item.key)}
+                {@const preview = browsePreviews[item.key]}
+                {@const opening = browseOpening === item.key}
+                <li class="browse-card">
+                  <div class="browse-card-main">
+                    <div class="browse-thumb">
+                      <md-icon>image</md-icon>
+                      {#if item.thumbnail}
+                        <img
+                          src={item.thumbnail}
+                          alt=""
+                          loading="lazy"
+                          decoding="async"
+                          onerror={(event) => (event.currentTarget.hidden = true)}
+                        />
+                      {/if}
+                    </div>
+                    <div class="browse-info">
+                      <h3 class="browse-title md-typescale-title-small">{item.title}</h3>
+                      {#if item.author}
+                        <p class="browse-author md-typescale-body-small">by {item.author}</p>
+                      {/if}
+                      <div class="browse-counts md-typescale-label-medium">
+                        {#if item.views !== null}
+                          <span title="Views"><md-icon>visibility</md-icon>{formatNumber(item.views)}</span>
+                        {/if}
+                        {#if item.loves !== null}
+                          <span title="Loves"><md-icon>favorite</md-icon>{formatNumber(item.loves)}</span>
+                        {/if}
+                      </div>
+                    </div>
+                  </div>
+                  {#if opening}
+                    <div class="browse-opening" role="status" aria-live="polite">
+                      <div class="progress-row">
+                        <md-linear-progress
+                          value={urlImportProgress.value}
+                          aria-label="Project download progress"
+                        ></md-linear-progress>
+                        <strong class="progress-label md-typescale-label-large">
+                          {Math.round(urlImportProgress.value * 100)}%
+                        </strong>
+                      </div>
+                      <span class="muted md-typescale-body-small">{urlImportProgress.status}</span>
+                    </div>
+                  {/if}
+                  <div class="browse-actions">
+                    <md-text-button
+                      role="button"
+                      tabindex="-1"
+                      onkeydown={handleMaterialButtonKeydown}
+                      aria-expanded={Boolean(preview?.open)}
+                      onclick={() => togglePreview(item)}
+                    >
+                      <md-icon slot="icon">bar_chart</md-icon>{preview?.open ? "Hide stats" : "Stats"}
+                    </md-text-button>
+                    <md-filled-tonal-button
+                      role="button"
+                      tabindex="-1"
+                      onkeydown={handleMaterialButtonKeydown}
+                      disabled={Boolean(browseOpening)}
+                      onclick={() => openBrowsedProject(item)}
+                    >
+                      <md-icon slot="icon">folder_open</md-icon>{opening ? "Downloading..." : "Open"}
+                    </md-filled-tonal-button>
+                  </div>
+                  {#if preview?.open}
+                    <div class="browse-preview" role="region" aria-label={`Stats for ${item.title}`}>
+                      {#if preview.status === "loading"}
+                        <md-linear-progress indeterminate aria-label="Reading project data"></md-linear-progress>
+                        <p class="muted md-typescale-body-small">{preview.message}</p>
+                      {:else if preview.status === "error"}
+                        <p class="preview-error md-typescale-body-medium" role="alert">{preview.message}</p>
+                        <md-text-button
+                          class="preview-retry"
+                          role="button"
+                          tabindex="-1"
+                          onkeydown={handleMaterialButtonKeydown}
+                          onclick={() => retryPreview(item)}
+                        >
+                          <md-icon slot="icon">refresh</md-icon>Try again
+                        </md-text-button>
+                      {:else}
+                        {@const summary = preview.summary}
+                        {@const visibleExtensions = filterPreviewExtensions(preview)}
+                        <dl class="preview-stats">
+                          {#each previewStats(summary) as [label, value]}
+                            <div>
+                              <dt class="md-typescale-label-small">{label}</dt>
+                              <dd class="md-typescale-title-medium">{value}</dd>
+                            </div>
+                          {/each}
+                        </dl>
+                        {#if summary.categories.length}
+                          <div class="preview-mix-block">
+                            <div
+                              class="preview-mix"
+                              role="img"
+                              aria-label={`Most used block categories: ${describeMix(summary.categories)}`}
+                            >
+                              {#each summary.categories as category}
+                                <span
+                                  style={`flex:${category.value} 1 0%;--segment:${category.color}`}
+                                  title={`${category.label}: ${formatNumber(category.value)}`}
+                                ></span>
+                              {/each}
+                            </div>
+                            <div class="preview-mix-keys md-typescale-label-medium">
+                              {#each summary.categories.slice(0, 3) as category}
+                                <span>
+                                  <span class="swatch" style={`--swatch:${category.color}`}></span>
+                                  {category.label} {formatNumber(category.value)}
+                                </span>
+                              {/each}
+                            </div>
+                          </div>
+                        {/if}
+                        <div class="preview-extensions">
+                          <div class="preview-extensions-title">
+                            <span class="md-typescale-label-large">Extensions</span>
+                            <span class="count-badge md-typescale-label-medium">
+                              {preview.extensions.length}
+                            </span>
+                          </div>
+                          {#if preview.extensions.length}
+                            <md-outlined-text-field
+                              class="preview-extension-search"
+                              label="Filter extensions"
+                              placeholder="Filter by name or ID"
+                              value={preview.search ?? ""}
+                              oninput={(event) =>
+                                setPreviewSearch(item.key, event.currentTarget.value)}
+                            >
+                              <md-icon slot="leading-icon">search</md-icon>
+                              {#if preview.search}
+                                <md-icon-button
+                                  slot="trailing-icon"
+                                  role="button"
+                                  tabindex="-1"
+                                  onkeydown={handleMaterialButtonKeydown}
+                                  aria-label="Clear filter"
+                                  onclick={() => setPreviewSearch(item.key, "")}
+                                >
+                                  <md-icon>close</md-icon>
+                                </md-icon-button>
+                              {/if}
+                            </md-outlined-text-field>
+                            {#if visibleExtensions.length}
+                              <ul class="preview-chips">
+                                {#each visibleExtensions as extension (extension.id)}
+                                  <li
+                                    class="preview-chip md-typescale-label-medium"
+                                    class:plain={extension.status !== "loaded"}
+                                    title={extension.reason ?? extension.id}
+                                  >
+                                    {#if extension.status === "loaded"}
+                                      <span class="swatch" style={`--swatch:${extension.color}`}></span>
+                                      <span>{extension.name}</span>
+                                    {:else}
+                                      <span>{extension.id}</span>
+                                    {/if}
+                                  </li>
+                                {/each}
+                              </ul>
+                            {:else}
+                              <span class="muted md-typescale-body-small">No matching extensions.</span>
+                            {/if}
+                          {:else}
+                            <span class="muted md-typescale-body-small">This project has no extensions.</span>
+                          {/if}
+                        </div>
+                      {/if}
+                    </div>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          {#if browseLoading}
+            <div class="browse-status" role="status">
+              <md-linear-progress indeterminate aria-label="Loading projects"></md-linear-progress>
+              <span class="md-typescale-body-medium">Loading projects...</span>
+            </div>
+          {:else if browseError}
+            <div class="browse-status">
+              <p class="md-typescale-body-medium" role="alert">{browseError}</p>
+              <md-filled-tonal-button
+                role="button"
+                tabindex="-1"
+                onkeydown={handleMaterialButtonKeydown}
+                onclick={retryBrowse}
+              >
+                <md-icon slot="icon">refresh</md-icon>Try again
+              </md-filled-tonal-button>
+            </div>
+          {:else if browseDone}
+            <p class="browse-status md-typescale-body-medium">
+              {browseItems.length ? "That's everything for now." : "No projects matched that search."}
+            </p>
+          {/if}
+          {#if !browseDone && !browseError}
+            {#key browsePage}
+              <div class="browse-sentinel" use:watchEnd></div>
+            {/key}
+          {/if}
+        </div>
+      </div>
+      <div slot="actions">
+        <md-text-button
+          role="button"
+          tabindex="-1"
+          onkeydown={handleMaterialButtonKeydown}
+          type="button"
+          disabled={Boolean(browseOpening)}
+          onclick={closeBrowseDialog}
+        >
+          Close
+        </md-text-button>
       </div>
     </md-dialog>
 
@@ -1614,9 +2265,14 @@
               Supports .sb3 and .pmp files :)
             </span>
             <md-divider></md-divider>
-            <md-outlined-button role="button" tabindex="-1" onkeydown={handleMaterialButtonKeydown} onclick={openUrlDialog}>
-              <md-icon slot="icon">link</md-icon>Open from URL
-            </md-outlined-button>
+            <div class="source-actions">
+              <md-outlined-button role="button" tabindex="-1" onkeydown={handleMaterialButtonKeydown} onclick={openUrlDialog}>
+                <md-icon slot="icon">link</md-icon>Open from URL
+              </md-outlined-button>
+              <md-outlined-button role="button" tabindex="-1" onkeydown={handleMaterialButtonKeydown} onclick={openBrowseDialog}>
+                <md-icon slot="icon">explore</md-icon>Browse projects
+              </md-outlined-button>
+            </div>
           {/if}
         </md-outlined-card>
       </section>
