@@ -1231,6 +1231,20 @@ import { summarizeProject } from "./project.js";
     if (!browseItems.length && !browseLoading && !browseDone) resetBrowse();
   }
 
+  function browseProjectUrl(item) {
+    const projectId = encodeURIComponent(item.id);
+    return item.source === "penguinmod"
+      ? `https://projects.penguinmod.com/${projectId}`
+      : `https://scratch.mit.edu/projects/${projectId}`;
+  }
+
+  function browseCreatorUrl(item) {
+    const username = encodeURIComponent(item.author);
+    return item.source === "penguinmod"
+      ? `https://penguinmod.com/profile?user=${username}`
+      : `https://scratch.mit.edu/users/${username}`;
+  }
+
   function closeBrowseDialog() {
     if (!browseOpening) void browseDialog?.close();
   }
@@ -2017,9 +2031,18 @@ import { summarizeProject } from "./project.js";
                       {/if}
                     </div>
                     <div class="browse-info">
-                      <h3 class="browse-title md-typescale-title-small">{item.title}</h3>
+                      <h3 class="browse-title md-typescale-title-small">
+                        <a href={browseProjectUrl(item)} target="_blank" rel="noopener noreferrer">
+                          {item.title}
+                        </a>
+                      </h3>
                       {#if item.author}
-                        <p class="browse-author md-typescale-body-small">by {item.author}</p>
+                        <p class="browse-author md-typescale-body-small">
+                          by
+                          <a href={browseCreatorUrl(item)} target="_blank" rel="noopener noreferrer">
+                            {item.author}
+                          </a>
+                        </p>
                       {/if}
                       <div class="browse-counts md-typescale-label-medium">
                         {#if item.views !== null}

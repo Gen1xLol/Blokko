@@ -1106,6 +1106,24 @@ footer a:hover {
   line-clamp: 2;
 }
 
+.browse-title a,
+.browse-author a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.browse-title a:hover,
+.browse-author a:hover {
+  text-decoration: underline;
+}
+
+.browse-title a:focus-visible,
+.browse-author a:focus-visible {
+  border-radius: 2px;
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
 .browse-author {
   overflow: hidden;
   color: var(--md-sys-color-on-surface-variant);
